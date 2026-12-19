@@ -1,0 +1,16 @@
+{
+  "name": "crete",
+  "private": true,
+  "description": "Crete: a blueprint for building software with agents, steered through one true graph of the code",
+  "type": "module",
+  "license": "MIT",
+  "workspaces": [
+    "structure"
+  ],
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "test": "npm test --workspaces --if-present"
+  }
+}

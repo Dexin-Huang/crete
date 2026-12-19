@@ -1,0 +1,52 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fixture } from './fixtures.mjs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { scan } from '../scan.mjs';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const policy = JSON.parse(readFileSync(join(root, 'structure.json'), 'utf8'));
+
+test('the repository follows its dependency table', () => {
+  const result = scan(root, policy);
+  assert.ok(result.files.length > 0, 'scan must include tracked code');
+  assert.deepEqual(result.problems, []);
+});
+
+
+test('packed package installs and checks an outside project without the Crete tree', t => {
+  const { dir, table } = fixture(t);
+  const artifacts = join(dir, 'tarballs');
+  mkdirSync(artifacts);
+  const env = { ...process.env, npm_config_cache: join(dir, 'npm-cache') };
+  const npm = (cwd, args) => {
+    const result = spawnSync('npm', args, { cwd, env, encoding: 'utf8', timeout: 60000 });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    return result.stdout;
+  };
+  const pack = cwd => JSON.parse(npm(dir, ['pack', cwd, '--ignore-scripts', '--json', '--pack-destination', artifacts]))[0];
+  const packed = pack(join(root, 'structure'));
+  assert.equal(packed.name, '@crete/structure');
+  assert.match(packed.version, /^1\.\d+\.\d+$/);
+  assert.ok(packed.files.some(file => file.path === 'readers/node.mjs'));
+  assert.ok(packed.files.some(file => file.path === 'readers/rust.mjs'));
+  assert.ok(!packed.files.some(file => file.path === 'test/repository.test.mjs'));
+  const dependencies = ['typescript', 'minimatch', 'brace-expansion', 'balanced-match', '@isaacs/nonrecursive-glob-match'].map(name =>
+    pack(dirname(createRequire(import.meta.url).resolve(`${name}/package.json`))));
+  for (const name of ['@lezer/rust', '@lezer/common', '@lezer/lr', '@lezer/highlight', 'smol-toml']) {
+    dependencies.push(pack(dirname(dirname(createRequire(import.meta.url).resolve(name)))));
+  }
+  npm(dir, ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', join(artifacts, packed.filename), ...dependencies.map(dependency => join(artifacts, dependency.filename))]);
+  writeFileSync(join(dir, 'structure.json'), JSON.stringify(table));
+  const installed = join(dir, 'node_modules/.bin/structure');
+  for (const args of [['check'], ['inventory'], ['selftest']]) {
+    const result = spawnSync(installed, args, { cwd: dir, env, encoding: 'utf8', timeout: 60000 });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+  }
+  const imports = spawnSync(process.execPath, ['--input-type=module', '-e', "import { scan, draw, checkFlows, validateTable } from '@crete/structure'; if (![scan, draw, checkFlows, validateTable].every(fn => typeof fn === 'function')) process.exit(1)"], { cwd: dir, encoding: 'utf8' });
+  assert.equal(imports.status, 0, imports.stderr);
+});

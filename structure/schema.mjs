@@ -1,0 +1,107 @@
+import { pieceFolder } from './folders.mjs';
+
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const portable = value => typeof value === 'string' && value.length > 0 && !value.startsWith('/') && !/^[A-Za-z]:/.test(value) && !/[\\\0\r\n]/.test(value) && !value.split('/').includes('..');
+const KINDS = ['import', 'launch', 'external', 'computed', 'invalid', 'unowned-import', 'relative-import', 'package-subpath'];
+
+// v1 has no previous published schema major. Future adapters must preserve old laws.
+export function validateTable(table) {
+  const problems = [];
+  const bad = (at, message) => problems.push(`${at}: ${message}`);
+  function record(value, at, keys) {
+    if (!object(value)) { bad(at, 'expected a map'); return false; }
+    if (keys) for (const key of Object.keys(value)) if (!keys.includes(key)) bad(at, `unknown field ${key}`);
+    return true;
+  }
+  function string(value, at, nonempty = true) {
+    if (typeof value !== 'string' || (nonempty && !value.trim())) { bad(at, 'expected a non-empty string'); return false; }
+    return true;
+  }
+  function list(value, at, { paths = false, unique = false, noun = 'value', nonempty = false } = {}) {
+    if (!Array.isArray(value) || value.some(item => typeof item !== 'string') || (nonempty && !value.length)) {
+      bad(at, 'expected a list of strings'); return false;
+    }
+    if (paths && value.some(item => !portable(item))) bad(at, 'expected a list of portable repository paths or globs');
+    if (unique && new Set(value).size !== value.length) bad(at, `duplicate ${noun}`);
+    return true;
+  }
+  function boolean(value, at) {
+    if (typeof value !== 'boolean') bad(at, 'expected a boolean');
+  }
+  function permissions(value, at) {
+    if (!Array.isArray(value)) { bad(at, 'expected a list of permissions'); return; }
+    value.forEach((item, i) => {
+      const path = `${at}[${i}]`;
+      if (typeof item === 'string') { string(item, path); return; }
+      if (!record(item, path, ['piece', 'paths'])) return;
+      string(item.piece, `${path}.piece`);
+      list(item.paths, `${path}.paths`, { paths: true });
+    });
+  }
+  if (!object(table) || !Number.isSafeInteger(table.version) || table.version <= 0) return ['version: expected a positive integer schema major (v1 accepts only 1)'];
+  if (table.version !== 1) return [`version: unsupported schema major ${table.version}; v1 accepts only 1 (no published version 0)`];
+  record(table, 'table', ['version', 'pieceRoots', 'testPaths', 'contractRoots', 'artifacts', 'inputs', 'deliverables', 'pieces', 'exceptions']);
+  for (const key of ['pieceRoots', 'testPaths', 'contractRoots']) list(table[key], key, { paths: true, nonempty: key === 'contractRoots' });
+  for (const key of ['inputs', 'deliverables']) list(table[key], key, { unique: true, noun: 'artifact' });
+  if (record(table.artifacts, 'artifacts')) for (const [name, artifact] of Object.entries(table.artifacts)) {
+    if (!/^[a-z][a-z0-9-]*$/.test(name)) bad(name, 'invalid artifact name');
+    if (!record(artifact, name, ['meaning', 'contract', 'kind'])) continue;
+    if (typeof artifact.meaning !== 'string' || !artifact.meaning.trim() || /[\r\n]/.test(artifact.meaning)) bad(name, 'artifact needs a one-line meaning');
+    if (!portable(artifact.contract)) bad(name, 'contract must name an existing file under contractRoots (portable repository path required)');
+    if ('kind' in artifact && artifact.kind !== 'verdict') bad(name, `unknown artifact kind ${artifact.kind}`);
+  }
+  if (record(table.pieces, 'pieces')) for (const [name, row] of Object.entries(table.pieces)) {
+    string(name, 'piece name');
+    if (!record(row, name, ['paths', 'kind', 'consumes', 'produces', 'imports', 'launches', 'external', 'testPaths', 'testOnly', 'node', 'guards', 'command', 'readers', 'meta'])) continue;
+    if (pieceFolder(row.paths) === undefined) bad(name, 'paths must name exactly one whole folder subtree (folder/** or ** for the root)');
+    if (!['runtime', 'check', 'harness', 'verification'].includes(row.kind)) bad(name, `unknown station kind ${row.kind}`);
+    for (const key of ['consumes', 'produces']) list(row[key], `${name}.${key}`, { unique: true, noun: 'artifact' });
+    if (record(row.imports, `${name}.imports`, ['runtime', 'test'])) for (const phase of ['runtime', 'test']) permissions(row.imports[phase], `${name}.imports.${phase}`);
+    permissions(row.launches, `${name}.launches`);
+    if (record(row.external, `${name}.external`, ['runtime', 'test'])) for (const phase of ['runtime', 'test']) list(row.external[phase], `${name}.external.${phase}`, { paths: true });
+    list(row.readers, `${name}.readers`, { unique: true, noun: 'reader' });
+    if ('testPaths' in row) list(row.testPaths, `${name}.testPaths`, { paths: true });
+    if ('testOnly' in row) boolean(row.testOnly, `${name}.testOnly`);
+    if (['check', 'harness', 'verification'].includes(row.kind) || 'guards' in row) list(row.guards, `${name}.guards`, { unique: true, noun: 'guarded piece' });
+    if (['check', 'harness', 'verification'].includes(row.kind) || 'command' in row) string(row.command, `${name}.command`);
+    if ('meta' in row) record(row.meta, `${name}.meta`);
+    if (!('node' in row) || !record(row.node, `${name}.node`, ['names', 'noNestedModules', 'exactPackageImports', 'noCrossPieceRelativeImports', 'lexicalLoads', 'forbiddenText', 'manifest'])) continue;
+    const node = row.node;
+    if ('names' in node) list(node.names, `${name}.node.names`);
+    for (const key of ['noNestedModules', 'exactPackageImports', 'noCrossPieceRelativeImports', 'lexicalLoads']) if (key in node) boolean(node[key], `${name}.node.${key}`);
+    if ('forbiddenText' in node) {
+      if (!Array.isArray(node.forbiddenText)) bad(`${name}.node.forbiddenText`, 'expected an array');
+      else node.forbiddenText.forEach((rule, i) => {
+        const at = `${name}.node.forbiddenText[${i}]`;
+        if (!record(rule, at, ['paths', 'pattern'])) return;
+        list(rule.paths, `${at}.paths`, { paths: true });
+        if (string(rule.pattern, `${at}.pattern`, false)) {
+          try { new RegExp(rule.pattern); } catch { bad(at, 'invalid regular expression'); }
+        }
+      });
+    }
+    if ('manifest' in node && record(node.manifest, `${name}.node.manifest`, ['paths', 'fields'])) {
+      list(node.manifest.paths, `${name}.node.manifest.paths`, { paths: true });
+      if (record(node.manifest.fields, `${name}.node.manifest.fields`)) for (const [field, assertion] of Object.entries(node.manifest.fields)) {
+        if (assertion !== 'absent' && assertion !== 'empty') list(assertion, `${name}.node.manifest.fields.${field}`);
+      }
+    }
+  }
+  if (!Array.isArray(table.exceptions)) bad('exceptions', 'expected an array');
+  else table.exceptions.forEach((item, i) => {
+    const at = `exceptions[${i}]`;
+    const dead = item?.kind === 'dead-station';
+    if (!record(item, at, dead ? ['kind', 'piece', 'reason'] : ['file', 'phase', 'kind', 'target', 'detail', 'reason', 'from'])) return;
+    if (!string(item.reason, `${at} ${dead ? `dead station ${item.piece}` : item.kind} reason`)) bad(at, 'stale or invalid exception');
+    if (dead) string(item.piece, `${at}.piece`);
+    else {
+      if (!portable(item.file)) bad(`${at}.file`, 'expected a portable repository path');
+      if (!['runtime', 'test'].includes(item.phase)) bad(`${at}.phase`, 'expected runtime or test');
+      if (!KINDS.includes(item.kind)) bad(`${at}.kind`, 'unknown dependency diagnostic kind');
+      string(item.target, `${at}.target`, false);
+      string(item.detail, `${at}.detail`, false);
+      if ('from' in item) string(item.from, `${at}.from`);
+    }
+  });
+  return problems;
+}

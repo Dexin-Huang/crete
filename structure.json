@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "pieceRoots": [
+    "*"
+  ],
+  "testPaths": [
+    "**/test/**",
+    "**/*.test.*"
+  ],
+  "contractRoots": [
+    "structure/README.md"
+  ],
+  "artifacts": {
+    "structure-table": {
+      "meaning": "A repository's structure.json: its pieces, permitted dependencies, artifacts and checks.",
+      "contract": "structure/README.md"
+    },
+    "source-tree": {
+      "meaning": "The tracked files of the governed repository, read from its Git index and working tree.",
+      "contract": "structure/README.md"
+    },
+    "structure-findings": {
+      "meaning": "The exit status, inventory and findings of structure check, scan, inventory or selftest.",
+      "contract": "structure/README.md",
+      "kind": "verdict"
+    },
+    "structure-diagram": {
+      "meaning": "The Mermaid drawing of the declared graph, or the freshness verdict of a marked document.",
+      "contract": "structure/README.md"
+    }
+  },
+  "inputs": [
+    "structure-table",
+    "source-tree"
+  ],
+  "deliverables": [
+    "structure-findings",
+    "structure-diagram"
+  ],
+  "pieces": {
+    "structure": {
+      "paths": [
+        "structure/**"
+      ],
+      "imports": {
+        "runtime": [],
+        "test": []
+      },
+      "launches": [
+        "crete"
+      ],
+      "external": {
+        "runtime": [
+          "minimatch",
+          "@lezer/rust",
+          "smol-toml",
+          "typescript",
+          "typescript/**"
+        ],
+        "test": [
+          "minimatch",
+          "typescript",
+          "typescript/**"
+        ]
+      },
+      "node": {
+        "names": [
+          "@crete/structure"
+        ]
+      },
+      "kind": "runtime",
+      "consumes": [
+        "structure-table",
+        "source-tree"
+      ],
+      "produces": [
+        "structure-findings",
+        "structure-diagram"
+      ],
+      "readers": [
+        "node"
+      ],
+      "meta": {
+        "launches": "Fixture paths and glob patterns in the checker's sources and tests read as launches; outside structure/ they fall to the root piece."
+      }
+    },
+    "crete": {
+      "paths": [
+        "**"
+      ],
+      "imports": {
+        "runtime": [],
+        "test": []
+      },
+      "launches": [],
+      "external": {
+        "runtime": [],
+        "test": []
+      },
+      "kind": "check",
+      "consumes": [
+        "source-tree"
+      ],
+      "produces": [],
+      "guards": [
+        "structure"
+      ],
+      "command": "npm test && node structure/cli.mjs check .",
+      "readers": [
+        "node"
+      ]
+    }
+  },
+  "exceptions": []
+}

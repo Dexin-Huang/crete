@@ -1,0 +1,54 @@
+{
+  "name": "@crete/structure",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "inventory": "node cli.mjs inventory",
+    "selftest": "node cli.mjs selftest",
+    "check": "node cli.mjs check",
+    "draw": "node cli.mjs draw"
+  },
+  "dependencies": {
+    "@lezer/rust": "1.0.3",
+    "minimatch": "11.0.19",
+    "typescript": "5.9.3",
+    "smol-toml": "1.9.0"
+  },
+  "version": "1.0.1",
+  "license": "MIT",
+  "description": "Tracked-file ownership, dependency policies, artifact flows and structure diagrams",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "bin": {
+    "structure": "./cli.mjs"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./scan": "./scan.mjs",
+    "./flows": "./flows.mjs",
+    "./draw": "./draw.mjs",
+    "./schema": "./schema.mjs",
+    "./readers/node": "./readers/node.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "index.mjs",
+    "legacy.mjs",
+    "scan.mjs",
+    "schema.mjs",
+    "flows.mjs",
+    "folders.mjs",
+    "globs.mjs",
+    "draw.mjs",
+    "selftest.mjs",
+    "readers/",
+    "test/fixtures.mjs",
+    "test/structure.test.mjs",
+    "test/selftest.test.mjs",
+    "test/cli.test.mjs",
+    "test/rust.test.mjs",
+    "test/registry.test.mjs",
+    "README.md"
+  ]
+}
