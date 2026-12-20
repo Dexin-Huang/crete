@@ -192,7 +192,7 @@ export function createNodeReader({ root, folders = new Map(), pieces = {}, owner
     return /^(?:promise:(?:child_process|module|process)(?:\.|$)|child_process(?:\.|$)|module(?:\.|$)|commonjs-module(?:\.|$)|import-meta$|process$|process\.getBuiltinModule(?:\.|$)|require(?:\.|$)|ambiguous(?:\.|$))/.test(base ?? '');
   }
   function memberOrigin(base, member) {
-    if (typeof member !== 'string') return sensitive(base) ? 'require.unknown' : undefined;
+    if (typeof member !== 'string') return base === 'globalThis' || sensitive(base) ? 'require.unknown' : undefined;
     if (base === 'globalThis' && member === 'process') return 'process';
     if (base === 'import-meta' && member === 'resolve') return 'require.resolve';
     if (base === 'commonjs-module' && member === 'require') return 'require';
@@ -299,11 +299,15 @@ export function createNodeReader({ root, folders = new Map(), pieces = {}, owner
         } else found.push({ kind: 'external', to: specifier, ...(phase ? { phase } : {}) });
       };
       function launchTarget(target, executable = false, cwd = join(root, dirname(file))) {
-        if (/\s/.test(target)) return false;
-        if (executable && !/[\\/]/.test(target)) { found.push({ kind: 'external-program', to: target }); return true; }
+        if (executable && !/[\\/]/.test(target)) {
+          if (/\s/.test(target)) return false;
+          found.push({ kind: 'external-program', to: target });
+          return true;
+        }
         if (target.startsWith('file:')) {
           try { target = fileURLToPath(target); } catch { return false; }
         }
+        if (/\s/.test(target.startsWith(root + '/') ? target.slice(root.length + 1) : target)) return false;
         if (executable && ['/bin', '/usr/bin'].includes(dirname(target))) target = basename(target);
         if (executable && !/[\\/]/.test(target)) { found.push({ kind: 'external-program', to: target }); return true; }
         if (/[\n\r*?{}]/.test(target)) return false;

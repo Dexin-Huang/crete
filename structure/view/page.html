@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Crete view</title>
+<link rel="stylesheet" href="https://esm.sh/@excalidraw/excalidraw@0.18.0/dist/prod/index.css">
+<script type="importmap">{"imports":{"react":"https://esm.sh/react@19.0.0","react/jsx-runtime":"https://esm.sh/react@19.0.0/jsx-runtime","react-dom":"https://esm.sh/react-dom@19.0.0","react-dom/client":"https://esm.sh/react-dom@19.0.0/client"}}</script>
+<style>
+html, body, #canvas { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+#bar { position: absolute; z-index: 10; top: 12px; left: 72px; right: 12px; pointer-events: none; display: flex; gap: 24px; align-items: baseline; flex-wrap: wrap; }
+#bar > * { pointer-events: auto; background: #fffc; padding: 4px 10px; border-radius: 8px; }
+#trail { font-size: 20px; }
+#trail a { color: #1971c2; text-decoration: none; cursor: pointer; }
+#legend { font-size: 13px; color: #495057; }
+#legend span { display: inline-block; width: 12px; height: 12px; border: 1px solid #343a40; border-radius: 3px; vertical-align: -1px; margin: 0 4px 0 10px; }
+</style>
+</head>
+<body>
+<div id="bar"><div id="trail"></div><div id="legend"></div></div>
+<div id="canvas"></div>
+<script>window.EXCALIDRAW_ASSET_PATH = 'https://esm.sh/@excalidraw/excalidraw@0.18.0/dist/prod/';</script>
+<script type="module" src="/page.mjs"></script>
+</body>
+</html>

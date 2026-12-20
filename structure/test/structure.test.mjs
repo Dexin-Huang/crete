@@ -787,6 +787,14 @@ test('node reader factory exposes v1 methods and resets its tracked index', asyn
   assert.deepEqual(reader.edges('package.json', JSON.stringify({ devDependencies: { example: '1' } })), [{ kind: 'external', to: 'example', phase: 'test' }]);
 });
 
+test('a space in the repository path does not hide a launch, but one in the target still does', async () => {
+  const { createNodeReader } = await import('../readers/node.mjs');
+  const reader = createNodeReader({ root: '/tmp/a checkout' });
+  const launch = target => reader.edges('a/x.mjs', `import { spawn } from 'node:child_process'; import { fileURLToPath } from 'node:url'; spawn(process.execPath, [fileURLToPath(new URL('${target}', import.meta.url))]);`);
+  assert.ok(launch('./worker.mjs').some(edge => edge.kind === 'launch' && edge.to === 'a/worker.mjs'));
+  assert.ok(launch('./a worker.mjs').some(edge => edge.kind === 'computed'));
+});
+
 
 for (const version of [undefined, null, '1', 0, -1, 1.5, 2, 99]) test(`schema rejects unsupported version ${version}`, t => {
   const { result } = fixture(t, {}, table => { table.version = version; });

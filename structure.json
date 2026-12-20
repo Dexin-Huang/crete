@@ -1,16 +1,19 @@
 {
   "version": 1,
   "pieceRoots": [
-    "*",
+    "structure",
     "structure/readers",
-    "structure/test"
+    "structure/test",
+    "structure/mirror"
   ],
   "testPaths": [
     "**/test/**",
-    "**/*.test.*"
+    "**/*.test.*",
+    "structure/mirror/**"
   ],
   "contractRoots": [
-    "structure/README.md"
+    "structure/README.md",
+    "structure/view/README.md"
   ],
   "artifacts": {
     "structure-table": {
@@ -33,6 +36,10 @@
     "dependency-edges": {
       "meaning": "Reader findings and dependencies extracted from tracked source text.",
       "contract": "structure/README.md"
+    },
+    "owner-view": {
+      "meaning": "The owner's live view: one page per folder, drawn from the table and scanned code, coloured by measured check results.",
+      "contract": "structure/view/README.md"
     }
   },
   "inputs": [
@@ -41,10 +48,12 @@
   ],
   "deliverables": [
     "structure-findings",
-    "structure-diagram"
+    "structure-diagram",
+    "owner-view"
   ],
   "pieces": {
     "structure": {
+      "does": "holds the code to the table and draws the graph",
       "paths": [
         "structure/**"
       ],
@@ -123,6 +132,7 @@
       ]
     },
     "structure-readers": {
+      "does": "reads every source file into dependency edges",
       "paths": [
         "structure/readers/**"
       ],
@@ -165,6 +175,7 @@
       }
     },
     "structure-test": {
+      "does": "tests the checker",
       "paths": [
         "structure/test/**"
       ],
@@ -177,18 +188,22 @@
       "produces": [],
       "guards": [
         "structure",
-        "structure-readers"
+        "structure-readers",
+        "structure-view"
       ],
       "command": "node --test structure/test/*.test.mjs",
       "imports": {
         "runtime": [],
         "test": [
           "structure",
-          "structure-readers"
+          "structure-readers",
+          "structure-mirror",
+          "structure-view"
         ]
       },
       "launches": [
-        "structure"
+        "structure",
+        "structure-view"
       ],
       "external": {
         "runtime": [],
@@ -207,6 +222,102 @@
       ],
       "dynamic": {
         "test": "Installs temporary package binaries and resolves dependency packages to test standalone distribution."
+      },
+      "safe": true
+    },
+    "structure-mirror": {
+      "does": "proves the readers miss nothing, against the compiler and runtime",
+      "paths": [
+        "structure/mirror/**"
+      ],
+      "kind": "check",
+      "testOnly": true,
+      "consumes": [
+        "source-tree"
+      ],
+      "produces": [],
+      "guards": [
+        "structure-readers"
+      ],
+      "command": "node --test structure/mirror/*.test.mjs",
+      "imports": {
+        "runtime": [],
+        "test": [
+          "structure-readers"
+        ]
+      },
+      "launches": [],
+      "external": {
+        "runtime": [],
+        "test": [
+          "typescript"
+        ],
+        "programs": {
+          "runtime": [],
+          "test": [
+            "node",
+            "git",
+            "true",
+            "cargo"
+          ]
+        }
+      },
+      "readers": [
+        "node"
+      ],
+      "dynamic": {
+        "test": "Executes generated modules and offline crates, and loads patched reader copies, in disposable temporary directories."
+      },
+      "safe": true
+    },
+    "structure-view": {
+      "does": "the owner's live view: the graph coloured with measured state",
+      "paths": [
+        "structure/view/**"
+      ],
+      "kind": "runtime",
+      "consumes": [
+        "source-tree",
+        "structure-table"
+      ],
+      "produces": [
+        "owner-view"
+      ],
+      "imports": {
+        "runtime": [
+          {
+            "piece": "structure",
+            "paths": [
+              "structure/draw.mjs",
+              "structure/schema.mjs",
+              "structure/folders.mjs",
+              "structure/scan.mjs"
+            ]
+          }
+        ],
+        "test": []
+      },
+      "launches": [],
+      "external": {
+        "runtime": [
+          "react",
+          "react-dom/client",
+          "https://esm.sh/**"
+        ],
+        "test": [],
+        "programs": {
+          "runtime": [
+            "git",
+            "sh"
+          ],
+          "test": []
+        }
+      },
+      "readers": [
+        "node"
+      ],
+      "dynamic": {
+        "runtime": "Runs the check commands the governed table marks safe."
       }
     }
   },

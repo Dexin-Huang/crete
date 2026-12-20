@@ -1,0 +1,7 @@
+--- a/readers/rust.mjs
++++ b/readers/rust.mjs
+@@ -403,3 +403,3 @@
+   for (const edge of refs) add(edge);
+-  return [...edges.values()];
++  return [...edges.values()].filter(edge => !edge.to.startsWith('dep/'));
+ }

@@ -1,0 +1,10 @@
+--- a/readers/node.mjs
++++ b/readers/node.mjs
+@@ -423,7 +423,7 @@
+             if (names.some(name => name && definitions(file).get(name.text)?.ambiguous)) found.push({ kind: 'computed', to: node.getText() });
+           }
+-          imported(node.moduleSpecifier.text);
++          if (!node.moduleSpecifier.text.startsWith('.')) imported(node.moduleSpecifier.text);
+           return;
+         }
+         if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {

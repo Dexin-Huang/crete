@@ -1,3 +1,5 @@
+import '../mirror/mirror.test.mjs';
+import '../mirror/rust.test.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -7,6 +9,7 @@ import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scan } from '../scan.mjs';
+import { checkDiagram } from '../draw.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const policy = JSON.parse(readFileSync(join(root, 'structure.json'), 'utf8'));
@@ -15,6 +18,11 @@ test('the repository follows its dependency table', () => {
   const result = scan(root, policy);
   assert.ok(result.files.length > 0, 'scan must include tracked code');
   assert.deepEqual(result.problems, []);
+});
+
+test('the committed drawing matches the table and the code', () => {
+  const problem = checkDiagram(readFileSync(join(root, 'docs/FACTORY.md'), 'utf8'), policy, scan(root, policy));
+  assert.equal(problem, undefined, 'regenerate docs/FACTORY.md with node structure/cli.mjs draw');
 });
 
 

@@ -6,6 +6,7 @@ import { createReaders } from './readers/index.mjs';
 import { validateTable } from './schema.mjs';
 import { checkFlows } from './flows.mjs';
 import { pieceFolders, ownersOf } from './folders.mjs';
+import { checkPurity } from './purity.mjs';
 
 export function scan(root, table, registered) {
   const schema = validateTable(table);
@@ -117,6 +118,7 @@ export function scan(root, table, registered) {
   }
   const flows = checkFlows(root, table, files);
   problems.push(...flows.problems);
+  problems.push(...checkPurity(table, files, text, owner));
   for (const { piece, reason } of flows.dead) {
     const exception = table.exceptions.findIndex(item => item.kind === 'dead-station' && item.piece === piece);
     if (exception >= 0) used.add(exception);

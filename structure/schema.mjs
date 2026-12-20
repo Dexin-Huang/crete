@@ -54,7 +54,12 @@ export function validateTable(table) {
   }
   if (record(table.pieces, 'pieces')) for (const [name, row] of Object.entries(table.pieces)) {
     string(name, 'piece name');
-    if (!record(row, name, ['paths', 'kind', 'consumes', 'produces', 'imports', 'launches', 'external', 'testPaths', 'testOnly', 'node', 'guards', 'command', 'readers', 'meta', 'dynamic'])) continue;
+    if (!record(row, name, ['paths', 'kind', 'does', 'pure', 'consumes', 'produces', 'imports', 'launches', 'external', 'testPaths', 'testOnly', 'node', 'guards', 'command', 'safe', 'readers', 'meta', 'dynamic'])) continue;
+    if ('does' in row && (typeof row.does !== 'string' || !row.does.trim() || /[\r\n]/.test(row.does))) bad(`${name}.does`, 'expected one line saying what the block turns its inputs into');
+    if ('pure' in row) {
+      boolean(row.pure, `${name}.pure`);
+      if (row.kind !== 'runtime' || row.testOnly) bad(`${name}.pure`, 'only runtime blocks can be pure');
+    }
     if (pieceFolder(row.paths) === undefined) bad(name, 'paths must name exactly one whole folder subtree (folder/** or ** for the root)');
     if (!['runtime', ...CHECK_KINDS].includes(row.kind)) bad(name, `unknown station kind ${row.kind}`);
     for (const key of ['consumes', 'produces']) list(row[key], `${name}.${key}`, { unique: true, noun: 'artifact' });
@@ -76,7 +81,8 @@ export function validateTable(table) {
     if (isCheck(row)) {
       list(row.guards, `${name}.guards`, { unique: true, noun: 'guarded piece' });
       string(row.command, `${name}.command`);
-    } else for (const field of ['guards', 'command']) if (field in row) bad(name, `${field} is only allowed on check-kind pieces`);
+      if ('safe' in row) boolean(row.safe, `${name}.safe`);
+    } else for (const field of ['guards', 'command', 'safe']) if (field in row) bad(name, `${field} is only allowed on check-kind pieces`);
     if ('meta' in row) record(row.meta, `${name}.meta`);
     if (!('node' in row) || !record(row.node, `${name}.node`, ['names', 'builtins', 'noNestedModules', 'exactPackageImports', 'noCrossPieceRelativeImports', 'lexicalLoads', 'forbiddenText', 'manifest'])) continue;
     const node = row.node;

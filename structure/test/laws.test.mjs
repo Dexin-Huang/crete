@@ -4,6 +4,20 @@ import { fixture } from './fixtures.mjs';
 
 const code = text => ({ 'packages/a/index.mjs': `import { spawnSync } from 'node:child_process'; ${text}` });
 
+for (const global of ['globalThis', 'global']) {
+  test(`unknown global-object key stays unresolved: ${global}`, t => {
+    const source = `${global}[['pro','cess'].join('')].getBuiltinModule('node:fs');`;
+    const { result } = fixture(t, { 'packages/a/index.mjs': source }, table => { table.pieces.a.node = { builtins: [] }; });
+    assert.ok(result.edges.some(edge => edge.file === 'packages/a/index.mjs' && edge.kind === 'computed'));
+  });
+
+  test(`known global-object key stays silent: ${global}`, t => {
+    const { result } = fixture(t, { 'packages/a/index.mjs': `${global}['process'].pid;` });
+    assert.deepEqual(result.edges, []);
+    assert.deepEqual(result.problems, []);
+  });
+}
+
 test('PATH programs have separate per-phase external permissions', t => {
   const files = code(`spawnSync('git', args, { cwd, env, stdio, encoding, input, maxBuffer, timeout });`);
   const denied = fixture(t, files).result;

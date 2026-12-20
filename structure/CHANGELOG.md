@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.0
+
+- The live view ships with the package: `node view/server.mjs [ROOT] [--port N]`
+  serves one page per folder, coloured by each check's measured result, with the
+  same pages as JSON for agents (`GET /page?folder=`). See `view/README.md`.
+- A read from the global object whose key cannot be worked out is reported
+  `computed` instead of passing silently.
+- A space in the repository's path no longer turns a resolvable launch into
+  `computed`; a space in the launched path itself still does.
+- The package ships `purity.mjs`; 1.1.0's tarball could not have carried the
+  purity check.
+- Check rows accept an optional boolean `safe`, declaring that their command may
+  be run at any time. `view(table, inventory, options)` returns the folder view
+  the drawing renders; its `neighbours` option adds outside pieces connected to a
+  focused subtree.
+- Rows accept `does`, one line saying what the block turns its inputs into, and
+  `pure: true`, a Rust block that touches nothing but its pins: a `#![no_std]`
+  library forbidding unsafe code, with no build script, program target,
+  procedural macro, `extern crate std`, `env!` or `option_env!`, importing only
+  pure rows and nothing outside the repository.
+
 ## 1.1.0
 
 - Sensitive dynamic imports remain Promises until awaited. Process re-exports

@@ -5,8 +5,8 @@ It reports ownership, dependency, artifact-flow, liveness, and coverage findings
 and draws the same graph as Mermaid. It parses source without executing project
 code or the check commands in the table.
 
-Package version 1.1.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
-See [changes in 1.1.0](CHANGELOG.md).
+Package version 1.2.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
+See [changes in 1.2.0](CHANGELOG.md).
 
 ## Install and run
 
@@ -21,7 +21,7 @@ npm pack ./structure --pack-destination /tmp
 In the consuming project:
 
 ```sh
-npm install --save-dev --save-exact /tmp/crete-structure-1.1.0.tgz
+npm install --save-dev --save-exact /tmp/crete-structure-1.2.0.tgz
 npx --no-install structure check
 ```
 
@@ -104,11 +104,21 @@ Rows require `paths`, `kind`, `consumes`, `produces`, `imports`, `launches`,
 lists. `kind` is `runtime`, `check`, `harness`, or `verification`. The last three
 are check kinds; they also require a unique `guards` list and a nonempty `command`
 string. Runtime rows reject both fields. The checker records commands without
-running or validating their shell syntax.
+running or validating their shell syntax. A check row may also declare
+`safe: true`: its command is free, offline and writes only temporary files, so a
+tool may run it whenever its pieces change. Runtime rows reject `safe`.
 
-Optional row fields are `testPaths`, `testOnly`, `node`, `dynamic`, and `meta`. `testOnly` is
-boolean. `meta` is an opaque object and grants no permission. Empty lists are
-allowed except where stated otherwise.
+Optional row fields are `testPaths`, `testOnly`, `node`, `dynamic`, `meta`, `does`, and `pure`. `testOnly` is
+boolean. `meta` is an opaque object and grants no permission. `does` is one line saying what the block turns its
+inputs into; the drawing shows it. Empty lists are allowed except where stated otherwise.
+
+`pure: true` (runtime rows only, not `testOnly`) declares a block that touches nothing but its pins
+([docs/CHIP.md](../docs/CHIP.md)). The checker then requires: exactly one Rust library crate owned by the row, with
+no program target, build script or procedural macro; `#![no_std]` (or `#![cfg_attr(not(test), no_std)]`) and
+`#![forbid(unsafe_code)]` at the crate root; no `extern crate std`, `env!` or `option_env!` in runtime files; runtime
+imports of pure rows only; and no runtime `external`, `external.programs`, `launches` or `dynamic`. The compiler then
+refuses files, network, clock, environment, threads, output and foreign calls. A row of another language cannot be
+pure.
 
 Path and glob fields use repository-relative `/` separators. Absolute paths,
 drive prefixes, backslashes, NUL, newlines, and `..` segments are rejected.
@@ -389,7 +399,7 @@ to perform filesystem I/O. Neither reader is exported as a package subpath.
 ## Library and verification
 
 ```js
-import { scan, validateTable, checkFlows, draw, diagramBlock, checkDiagram } from '@crete/structure';
+import { scan, validateTable, checkFlows, view, draw, diagramBlock, checkDiagram } from '@crete/structure';
 ```
 
 The same functions are available from `/scan`, `/schema`, `/flows`, and `/draw`.

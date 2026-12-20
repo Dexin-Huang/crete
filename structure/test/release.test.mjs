@@ -2,6 +2,7 @@ import { validateTable } from '../schema.mjs';
 import { checkFlows } from '../flows.mjs';
 import { symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -155,7 +156,7 @@ test('v1.1: dependency exceptions match their supplied owner', t => {
 test('v1.1: inventory rejects the unused json flag', t => {
   const { dir, table } = fixture(t);
   writeFileSync(join(dir, 'structure.json'), JSON.stringify(table));
-  const result = spawnSync(process.execPath, [new URL('../cli.mjs', import.meta.url).pathname, 'inventory', '--json', dir], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../cli.mjs', import.meta.url)), 'inventory', '--json', dir], { encoding: 'utf8' });
   assert.equal(result.status, 2);
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /Unknown option '--json'/);
