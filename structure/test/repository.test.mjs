@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fixture } from './fixtures.mjs';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scan } from '../scan.mjs';
@@ -34,6 +34,7 @@ test('packed package installs and checks an outside project without the Crete tr
   assert.match(packed.version, /^1\.\d+\.\d+$/);
   assert.ok(packed.files.some(file => file.path === 'readers/node.mjs'));
   assert.ok(packed.files.some(file => file.path === 'readers/rust.mjs'));
+  assert.ok(packed.files.some(file => file.path === 'test/review.test.mjs'));
   assert.ok(!packed.files.some(file => file.path === 'test/repository.test.mjs'));
   const dependencies = ['typescript', 'minimatch', 'brace-expansion', 'balanced-match', '@isaacs/nonrecursive-glob-match'].map(name =>
     pack(dirname(createRequire(import.meta.url).resolve(`${name}/package.json`))));
@@ -43,10 +44,21 @@ test('packed package installs and checks an outside project without the Crete tr
   npm(dir, ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', join(artifacts, packed.filename), ...dependencies.map(dependency => join(artifacts, dependency.filename))]);
   writeFileSync(join(dir, 'structure.json'), JSON.stringify(table));
   const installed = join(dir, 'node_modules/.bin/structure');
+  assert.ok(lstatSync(installed).isSymbolicLink());
   for (const args of [['check'], ['inventory'], ['selftest']]) {
     const result = spawnSync(installed, args, { cwd: dir, env, encoding: 'utf8', timeout: 60000 });
     assert.equal(result.status, 0, result.stderr + result.stdout);
+    if (args[0] === 'check') assert.equal(result.stdout, 'Structure: 2 files checked\n1 tracked files outside dependency coverage; use inventory for paths\n');
+    if (args[0] === 'inventory') assert.deepEqual(JSON.parse(result.stdout).problems, []);
+    if (args[0] === 'selftest') assert.match(result.stdout, /^Selftest: [1-9][0-9]* passed, 0 failed\n$/);
   }
+  writeFileSync(join(dir, 'packages/a/index.mjs'), "import '../b/index.mjs';");
+  const violation = spawnSync(installed, ['check'], { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(violation.status, 1);
+  assert.equal(violation.stdout, 'packages/a/index.mjs (runtime): import -> b [packages/b/index.mjs]\n1 tracked files outside dependency coverage; use inventory for paths\n');
+  const invalid = spawnSync(installed, ['bad-command'], { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /^usage: structure /);
   const imports = spawnSync(process.execPath, ['--input-type=module', '-e', "import { scan, draw, checkFlows, validateTable } from '@crete/structure'; if (![scan, draw, checkFlows, validateTable].every(fn => typeof fn === 'function')) process.exit(1)"], { cwd: dir, encoding: 'utf8' });
   assert.equal(imports.status, 0, imports.stderr);
 });

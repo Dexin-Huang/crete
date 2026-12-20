@@ -1,42 +1,32 @@
 # @crete/structure
 
-`@crete/structure` checks that a repository is the graph it says it is. A
-repository declares its pieces, their permitted dependencies, and the artifacts
-that flow between them in one `structure.json`. The checker reads that table and
-the Git index, and fails when a tracked file has no owner, a piece imports or
-launches something it is not permitted to, an artifact flow is left open, or a
-station is dead. It draws the same graph as Mermaid.
+`@crete/structure` compares a repository's tracked files with its `structure.json`.
+It reports ownership, dependency, artifact-flow, liveness, and coverage findings,
+and draws the same graph as Mermaid. It parses source without executing project
+code or the check commands in the table.
 
-Version 1.0.1. Requires Node >=22.19 and Git. MIT License.
+Package version 1.1.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
+See [changes in 1.1.0](CHANGELOG.md).
 
-## Install
+## Install and run
 
-Releases are Git tags of the form `structure-vX.Y.Z` on
-`https://github.com/Dexin-Huang/crete`; the current release is `structure-v1.0.1`.
-Pin one by tag:
+From a checkout containing this version:
 
 ```sh
-git clone --branch structure-v1.0.1 --depth 1 https://github.com/Dexin-Huang/crete crete
-npm install --prefix crete/structure --workspaces=false --ignore-scripts --package-lock=false
-node crete/structure/cli.mjs check /path/to/project
+npm install --prefix structure --workspaces=false --ignore-scripts --package-lock=false
+node structure/cli.mjs check /path/to/project
+npm pack ./structure --pack-destination /tmp
 ```
 
-To install it as a dependency of your project, pack the pinned checkout:
+In the consuming project:
 
 ```sh
-npm pack crete/structure --pack-destination /tmp
-npm install --save-dev --save-exact /tmp/crete-structure-1.0.1.tgz
+npm install --save-dev --save-exact /tmp/crete-structure-1.1.0.tgz
 npx --no-install structure check
 ```
 
-The package's runtime dependencies are `typescript` 5.9.3, `minimatch` 11.0.19,
-`@lezer/rust` 1.0.3 and `smol-toml` 1.9.0.
-
-## Commands
-
-Commands use the current directory unless given a positional repository root or
-`--root ROOT`. They read that root's `structure.json` and Git index, using the
-working-tree contents of tracked files. Stage new files before checking them.
+The installed `structure` executable and `cli.mjs` are the same entry point.
+The other modules are libraries. There are no legacy table defaults.
 
 ```sh
 structure check [ROOT]
@@ -46,100 +36,371 @@ structure draw [ROOT] [--level N] [--focus FOLDER] [--depth N] [--check FILE]
 structure selftest [--json]
 ```
 
-- `check` validates the table, the inventory, the three laws below, reader
-  coverage and exceptions. Exit 0 when clean, 1 for findings, 2 for invalid
-  arguments or unreadable input.
-- `scan --json` (alias `inventory`) prints the normalized inventory: `files`,
-  `directories`, `edges`, `problems` and `outsideCoverage`. It exits 1 when there
-  are findings.
-- `draw` prints a Mermaid flowchart of the folders and their flows. `--level N`
-  expands N folder levels (default 1); `--focus FOLDER --depth N` draws one
-  subtree. `--check FILE` compares the block between `<!-- factory:begin -->` and
-  `<!-- factory:end -->` in FILE (relative to the root) with a fresh drawing and
-  exits 1 when it is stale. Drawing does not replace `check`.
-- `selftest` builds disposable indexed fixtures under `TMPDIR`, plants one
-  violation per rule, and exits 0 only when every violation is caught by its
-  intended diagnostic. It never reads or changes your table.
+Commands except `selftest` default to the current directory. They accept either
+one positional root or `--root ROOT`, and optional `--table FILE`. The table defaults
+to ROOT/structure.json. An explicit table path resolves from the caller directory
+and does not change the governed root. Extra arguments and unknown flags fail.
+`inventory` always emits JSON and does not accept `--json`.
 
-`node structure/scan.mjs` and `node structure/draw.mjs`, run from the governed
-root, remain as source entry points. For version-1 tables where a piece omits
-`readers`, these two infer `["node"]` in memory; the CLI and the library require
-`readers` on every piece. `scan.mjs --inventory` only reports and keeps exit 0.
+`check`, `scan`, and `inventory` exit 0 when clean and 1 for findings. Invalid
+arguments or input that prevents the command from running exit 2. A malformed
+claimed source file is a finding. `check` prints findings or a positive checked
+file count, followed by the outside-coverage count. The other two print the
+inventory.
 
-## The table
+`draw` prints a Mermaid flowchart. Its default folder level is 1. A focused view
+uses `--depth` relative to the focus, defaulting to 1; depth 0 collapses the view.
+`--level` must be positive and `--depth` nonnegative. `--check FILE` compares one
+ordered pair of `<!-- factory:begin -->` and `<!-- factory:end -->` markers with
+the fresh drawing. The file is relative to the governed root. Drift or invalid
+schema exits 1. Drawing can succeed despite dependency or flow findings; it does
+not replace `check`.
 
-`structure.json` has `version: 1` and these fields, all required:
+`selftest` creates indexed fixtures below `TMPDIR` and removes its own temporary
+directories. It checks each planted violation against its intended diagnostic.
+It accepts no root and never reads the caller's table. Exit 0 means all cases
+passed; exit 1 means at least one failed.
 
-- `pieceRoots`: folder globs; every tracked folder matching one needs a piece.
-- `testPaths`: file globs classified as tests.
-- `contractRoots`: where artifact contracts may live (nonempty).
-- `artifacts`: `{ name: { meaning, contract, kind? } }`; `contract` names an
-  existing file under `contractRoots`; `kind: "verdict"` marks a check result.
-- `inputs` and `deliverables`: artifact names entering and leaving the graph.
-- `pieces`: `{ name: row }`. A row owns exactly one folder (`["folder/**"]`, or
-  `["**"]` for the root) and has `kind` (`runtime`, `check`, `harness` or
-  `verification`), `consumes`, `produces`, `imports: { runtime, test }`,
-  `launches`, `external: { runtime, test }` and `readers`. Check kinds add
-  `guards` (the pieces they judge) and `command`. Optional: `testPaths`,
-  `testOnly`, `node` (package names and Node-specific assertions) and `meta`
-  (free-form annotations).
-- `exceptions`: exact excuses for one dependency finding, or for one dead
-  station, each with a `reason`. An exception that no longer matches a finding
-  fails.
+## Tracked files and ownership
 
-Unknown fields fail; only `meta` is open. This repository's own
-[structure.json](../structure.json) is a small working example.
+The scanner uses the Git index and working-tree file contents. New files must
+be staged. It ignores untracked files, gitlinks, and paths under `node_modules`.
+Tracked symlinks, symlinked parent directories, and missing tracked files fail.
 
-The three laws:
+Each piece owns one whole folder subtree: `["folder/**"]`, or `["**"]` for the
+repository root. A file belongs to its nearest piece folder. A parent excludes
+its child pieces. Every tracked file claimed by a registered reader must have
+exactly one owner. Zero or multiple nearest owners fail. Each row must own at
+least one tracked file. Ownership does not depend on an extension allowlist.
 
-1. **Closed flows.** Every consumed artifact has a producer or is an input;
-   every produced artifact has a consumer or is a deliverable.
-2. **No dead stations.** A runtime piece must lie on a path from an input to a
-   deliverable. A check is alive when it guards a live runtime piece.
-3. **Ownership and declared dependencies.** Every tracked code file belongs to
-   the nearest piece folder above it. Cross-piece imports, launches and
-   external modules must match the owner's permissions for their phase.
+A supported file whose owner does not assign a matching reader fails coverage.
+Files no registered reader claims appear in `outsideCoverage`; their dependencies
+and ownership are not checked. Unsupported languages still need their own checks.
 
-## Readers and coverage
+## Table reference
 
-A reader turns files into dependency edges. Assign readers per piece:
+All root fields below are required except `launchFiles`. Unknown fields fail throughout the schema,
+except inside a piece's optional `meta` object.
 
-- `node`: JavaScript and TypeScript (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`,
-  `.cts`, `.jsx`, `.tsx`), `package.json` dependencies, static launch forms
-  such as `spawn('node', ['../b/index.mjs'])`, and `command`/`driver` arrays in
-  any JSON file (except `package-lock.json`). It parses; it never runs project
-  code.
-- `rust`: `.rs` files and `Cargo.toml` dependencies, including workspace,
-  path, `[patch]` and `[replace]` declarations. It does not expand macros or
-  evaluate `cfg` or features; keep Cargo's own checks.
+| Field | Accepted value |
+| --- | --- |
+| `version` | Integer `1` |
+| `pieceRoots` | Folder globs. Each matching tracked folder needs a piece at that folder or below it |
+| `testPaths` | File globs that classify edges as test-phase by default |
+| `contractRoots` | Nonempty list of permitted contract paths or globs |
+| `artifacts` | Map of artifact names to `{ meaning, contract, kind? }` |
+| `inputs`, `deliverables` | Unique lists of declared artifact names |
+| `pieces` | Map of piece names to rows |
+| `exceptions` | List of exact exceptions described below |
+| `launchFiles` | Optional list of repository-relative globs selecting JSON launch declarations; defaults to `[]` |
 
-Use `readers: []` for a piece with no supported syntax. A supported file in a
-piece without its reader fails. Files no reader supports are listed in
-`outsideCoverage`: ownership of Python, shell, C or header files is checked, but
-their dependencies are not, so keep those projects' own checks.
+Artifact names match `^[a-z][a-z0-9-]*$`. Each meaning is a nonempty, single-line
+string. A contract must be a tracked, existing, non-symlink file under
+`contractRoots`. Its contents are not validated. The only optional artifact kind
+is `"verdict"`.
 
-Readers are registered in `readers/index.mjs`; tables select them by name. A
-contributed reader is a plain object as its module's default export:
-`{ name, files, manifests?, setup?(manifests, paths), edges(file, text) }`.
-`setup` runs once per scan before any `edges` call, with the tracked manifests
-as `{ file, text }` and every tracked path; a setup error becomes a finding
-naming the reader. `edges` returns `{ to, kind }` with kind `import`, `launch`,
-`external` or `computed`. Readers must not read project files themselves or run
-project code.
+Rows require `paths`, `kind`, `consumes`, `produces`, `imports`, `launches`,
+`external`, and `readers`. `consumes` and `produces` are unique artifact-name
+lists. `kind` is `runtime`, `check`, `harness`, or `verification`. The last three
+are check kinds; they also require a unique `guards` list and a nonempty `command`
+string. Runtime rows reject both fields. The checker records commands without
+running or validating their shell syntax.
 
-## Library
+Optional row fields are `testPaths`, `testOnly`, `node`, `dynamic`, and `meta`. `testOnly` is
+boolean. `meta` is an opaque object and grants no permission. Empty lists are
+allowed except where stated otherwise.
+
+Path and glob fields use repository-relative `/` separators. Absolute paths,
+drive prefixes, backslashes, NUL, newlines, and `..` segments are rejected.
+Globs use minimatch with dot paths included and with negation and comments
+disabled. Ownership paths have the stricter whole-folder rule above.
+
+### Permissions and phases
+
+`imports` and `external` each require independent `runtime` and `test` lists.
+Root and row `testPaths` select the default phase. `testOnly` does not change a
+file's phase. Reader edges can override the phase.
+
+`imports.runtime`, `imports.test`, and the single `launches` list accept:
+
+- A piece name, allowing that target.
+- `"*"`, allowing any owned target piece.
+- `{ "piece": "name", "paths": ["target/public/**"] }`, allowing that piece only
+  when the edge's `detail` matches a listed glob. The detail is normally the
+  resolved path, or the package spelling for a Node package alias.
+
+`launches` applies to both phases. Runtime imports into a `testOnly` piece fail
+even with `"*"`. Own-piece imports and launches are omitted. Unowned or computed
+edges cannot be permitted by `"*"`. `external` lists contain module-specifier
+globs, not piece permissions. Here `*` has normal glob meaning and does not cross
+`/`; `**` does. Valid Node built-ins, with or without `node:`, need no external permission; an
+explicit `node.builtins` list can restrict them.
+
+Program permissions use optional `external.programs: { "runtime": [], "test": [] }`.
+When present, both phase lists are required. They use the same glob matching as
+module lists. An absent map grants no programs. An undeclared program produces
+`external-program` naming that program. Module permissions never grant program
+permissions, and runtime permissions never grant test permissions.
+
+A row may declare `dynamic: { "runtime": "reason", "test": "reason" }`, with
+either phase omitted, but not both. Each reason must be a nonempty string. It permits only
+`computed` edges within that station and phase. Inventory retains each such edge
+with `status: "permitted-dynamic"` and `reason`; it does not remove it. Resolved
+forbidden imports, launches, external dependencies, and unowned targets still
+fail. A phase declaration with no computed edge is stale and fails. Exact
+computed exceptions superseded by dynamic permission also become stale.
+
+The drawing labels stations with unseen operations, including collapsed parent
+folders. Test dynamism uses a dashed amber border. Runtime dynamism uses a solid
+red border and takes visual precedence when a folder contains both phases.
+
+### Closed flows and live stations
+
+Every consumed artifact needs a producer or an input. Every produced artifact
+needs a consumer or a deliverable. Every input needs a consumer, and every
+deliverable needs a producer.
+
+A runtime station must have a path from an input and a path to a deliverable.
+This is graph reachability, not execution scheduling. Check kinds do not provide
+runtime reachability. A check is live when it guards at least one live runtime
+station. Guards cannot target missing, check-kind, or `testOnly` pieces.
+
+A `testOnly` runtime station can reach delivery only through a verdict artifact
+consumed by another station on a delivery path. Declaring its output a deliverable
+alone does not make it live. Check kinds instead use guard liveness and may have
+empty `produces` lists.
+
+### Exact exceptions
+
+A dependency exception requires `file`, `phase`, `kind`, `target`, `detail`, and a
+nonempty `reason`. Optional `from` must match the source piece when supplied.
+All matching fields use exact equality. Dependency kinds are `import`, `launch`,
+`external`, `external-program`, `computed`, `invalid`, `unowned-import`, `unowned-launch`,
+`relative-import`, and `package-subpath`.
+
+A dead-station exception is `{ "kind": "dead-station", "piece": "name",
+"reason": "..." }`. It excuses only that station's liveness finding. Exceptions
+do not waive schema, coverage, ownership, contract-file, or closed-flow failures.
+An exception that matches no otherwise-forbidden edge or dead station fails as
+stale. An empty reason is a schema error.
+
+## Readers
+
+### Node
+
+The Node reader claims `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.jsx`, `.tsx`,
+and `.json`. It excludes only the exact `package-lock.json` basename from JSON
+parsing. Malformed claimed JSON produces `invalid`, which `dynamic` never permits. Source parse errors fail.
+
+The reader uses one structural law for sensitive values. A reference whose origin
+is `child_process`, `module`, `require`, `import.meta.resolve`,
+`process.getBuiltinModule`, or a property of these is understood
+only as the callee of a call the reader fully parses, or as a plain import or
+require binding. Every other appearance is `computed` at the reference site.
+Assignments, returns, storage, arguments, wrappers, aliases, spreads, and exports
+follow this same rule. The reader does not follow the escaped value to later uses.
+Parentheses and TypeScript `as`, `<T>`, `!`, and `satisfies` wrappers are unwrapped
+before classification. They do not make an alias readable.
+
+Dynamic `import` and `require` are sensitive callees. A literal or
+constant-resolvable specifier produces an ordinary module edge. The result is
+sensitive only when the imported module itself is sensitive, just as with a
+static import. Ordinary load results may be awaited, passed to callbacks,
+destructured, or used with `React.lazy` without becoming `computed`. A dynamic
+import of a sensitive module remains a sensitive Promise until awaited. Its
+`.then(...)` calls are `computed`, including calls through a plain binding.
+
+Plain bindings include default, namespace, named, and import-equals declarations,
+and direct load results bound to an identifier or flat object destructuring.
+Awaited dynamic imports use the same binding rule. Reassigned or duplicate
+bindings are unresolved. An ambiguous sensitive import is reported at its
+binding declaration. Bare `process` and `import.meta` escapes are also computed;
+ordinary properties such as `process.execPath` and `import.meta.url` are data.
+Re-exports from `child_process`, `module`, and `process` are computed. Assigning
+to `module.exports` is ordinary export syntax; its assigned value is still checked.
+
+Readable load calls include `require`, `module.require`, `require.resolve`,
+`import.meta.resolve`, `process.getBuiltinModule`, `process.mainModule.require`,
+dynamic imports, and a direct
+`createRequire` call whose base is the current file. Storing a `createRequire`
+result is computed. The reader also reads static imports, re-exports, and nested
+import types. Relative modules resolve against tracked source files, trying the
+named path, code extensions, then directory index files. Literal strings,
+constant references, templates, concatenations, URLs, and recognized Node path
+and URL helpers can supply operands. Unresolvable loads are `computed`.
+`module.isBuiltin` is a parsed query with no dependency edge. Other unmodeled
+calls through sensitive references are computed. `require.resolve` with a second
+argument is computed because its options can change the resolution base.
+`import.meta.resolve` returns a string, not a module value.
+
+Node globals `require`, `module`, `process`, `globalThis`, and `global` respect
+enclosing value declarations. Type-only and ambient declarations do not shadow
+these globals. Both `globalThis.process` and `global.process` resolve to `process`.
+Other bindings still use file-wide lookup. The reader does not trace object,
+callback, or re-export graphs.
+
+Launches come from `child_process` `spawn`, `spawnSync`, `exec`, `execSync`,
+`execFile`, `execFileSync`, and `fork`, including names bound by plain imports or requires.
+JSON `command` and `driver` arrays or strings count only in files matched by `launchFiles`.
+Other JSON remains data. Malformed claimed JSON still fails.
+Unresolvable targets produce `computed`; resolved paths without an owner produce
+`unowned-launch`.
+
+A bare executable with no path separator is a PATH program and produces an
+`external-program` edge. Arguments to ordinary programs do not affect that edge.
+The reader does not inspect the host PATH. Executables directly under `/bin` or
+`/usr/bin` also use their basename: these are standard system-program directories.
+Other absolute executables keep their path identity, even when their basename
+matches a known program.
+
+The reader models a small set of command forms exactly. Unsupported syntax in a
+launch position produces `computed`. Every independently resolvable operand still
+produces its own edge, even when the same operation is computed. TypeScript
+wrappers on launch options are unwrapped before reading those operands.
+
+Interpreter families have separate flag tables:
+
+| Family | Modeled flags |
+| --- | --- |
+| Node-like: `node`, `nodejs`, `tsx`, `ts-node` | Inline `-e`, `--eval`, `-p`, `--print`; preloads `--loader`, `--import`, `--require`, `-r`; value flags `--input-type`, `--conditions`, `--test-reporter`, `--test-name-pattern`, `--test-skip-pattern`, `--test-concurrency`, `--test-timeout`, `--test-reporter-destination`; switches `--test`, `--expose-gc`, `--expose-internals`, `--enable-source-maps`, `--no-warnings`, `--trace-warnings`, `--trace-uncaught`, `--no-deprecation`, `--experimental-strip-types`, `--version`, `-v`, `--help`, `-h`, `--check`, `--inspect`, `--inspect-brk` |
+| Bun | Only `run <script>`, after `--quiet`, `--silent`, `--smol` |
+| Deno | Only `run <script>`, after `--quiet`, `-q`, `--no-check`, or `--allow-read/write/net/env/run/ffi/sys` flags, individually spelled with optional `=value` |
+| `python` with an optional numeric version | Inline `-c`; value flags `-W`, `-X`, `--check-hash-based-pycs`; combined single-letter switches from `bBdEiIOPqRsSuvVx` |
+| `sh`, `bash`, `zsh` | Inline `-c`; value flags `-o`, `-O`; switches `--noprofile`, `--norc` and combined single-letter switches from `aefhkmnprtuvxBCEHPT` |
+
+Value and inline flags accept `=value`. Node `-e`, `-p`, `-r`, Python `-c`,
+`-W`, `-X`, and shell `-c` also accept attached values. Inline programs remain
+computed, but parsing continues to recover later preloads. Their positional
+arguments are not scripts. Preload flags are exclusive to Node-like interpreters.
+Path preloads produce launch edges; module preloads produce import or external
+edges. Unknown flags make subsequent positional operands ambiguous until `--`;
+known preload flags remain independently readable. Shell `+` options are unknown
+flags, never script operands. Unknown Bun/Deno subcommands remain computed and
+never become scripts.
+
+Ordinary interpreter modes select one script; subsequent arguments belong to that
+script. Node `--test` checks every operand and is computed without explicit files.
+`--` ends option parsing. `fork` checks `execPath` (default `node`), `execArgv`
+(default empty), and its script independently. Unknown fork options are computed.
+`process.execPath` uses the Node program identity.
+
+`exec`, `execSync`, and shell-enabled launches accept only one simple command:
+a program and literal arguments, optionally quoted, with no leading `VAR=value`
+and none of `;&|<>$` plus backtick, backslash, `()*?~`, or newlines. Unsupported
+command strings are computed. A non-literal shell option is computed even when a
+simple command can be recovered. Explicit shell paths and PATH program names
+are checked for `exec` and `execSync` as well as shell-enabled launches.
+Whitespace-containing strings never become paths.
+Shell `-c` bodies remain computed, including literal bodies.
+
+Relative targets resolve from a statically resolved `cwd`, or the declaring
+file's directory when no cwd is supplied. This is the checker's declaring-file
+convention, not a claim about an arbitrary caller's process working directory.
+Relative cwd strings resolve from the scan root; file-URL cwd values are accepted.
+An unknown cwd makes only relative path targets computed. It does not obscure
+PATH programs or absolute targets. `env`, `stdio`, `encoding`, `input`,
+`maxBuffer`, and `timeout` never make a PATH launch computed. Unknown or spread
+options are computed and retain PATH program edges but leave relative-target cwd
+unresolved. Independently readable absolute targets and preloads remain checked
+even when another argv operand is unknown.
+Absolute paths under the scan root become repository paths. `${REPO}` in literal
+strings and declared JSON commands denotes the scan root.
+
+`package.json` is parsed once per reader visit. `dependencies`,
+`optionalDependencies`, `peerDependencies`, `bundleDependencies`, and
+`bundledDependencies` emit runtime edges. `devDependencies` emits test edges.
+Array forms use their entries; object forms use their keys. Manifest names such
+as `events` and `buffer` are npm dependencies, even when Node has same-named built-ins.
+
+All `node` options are optional:
+
+| Option | Rule |
+| --- | --- |
+| `names` | Unique package aliases. An alias must belong to exactly one piece |
+| `builtins` | Optional allowlist of canonical `node:` specifier globs. An omitted list permits all valid built-ins; `[]` permits none |
+| `noNestedModules` | A tracked nested `node_modules` under this piece fails Node setup |
+| `exactPackageImports` | Package subpaths of registered aliases produce `package-subpath` findings |
+| `noCrossPieceRelativeImports` | Relative cross-piece imports produce `relative-import` findings |
+| `lexicalLoads` | Also inspect import/require text inside strings and comments; dynamic forms remain computed |
+| `forbiddenText` | List of `{ paths, pattern }`. Matching source files reject JavaScript-regex matches; JSON is excluded |
+| `manifest` | `{ paths, fields }` assertions on matching `package.json` files |
+
+Each manifest field assertion is `"absent"`, `"empty"`, or a list of exact object
+keys. `absent` rejects even `{}`. `empty` accepts absent fields or empty objects.
+A key list compares the sorted keys, ignoring values; an absent field has no
+keys. Arrays and non-object values fail these assertions. Missing boolean
+options are false.
+
+### Rust
+
+The Rust reader claims `.rs` and `Cargo.toml`. It indexes tracked Cargo manifests,
+workspace membership and dependencies, package/library names, local path
+references, patches, and replacements. Unresolved workspace/path dependencies
+and uncertain patch selection produce `computed`. Malformed manifests fail setup.
+Any Lezer error node adds an `invalid` finding. The reader continues through
+the recovered tree and checks every recovered use, module, and include edge.
+Only an exact `invalid` exception can excuse that finding; `dynamic` cannot.
+
+Explicit `[lib] path`, `[[bin]] path`, `[[test]] path`, `[[example]] path`,
+`[[bench]] path`, and string `package.build` values emit imports. Non-local target
+paths are computed. Dev/build dependency declarations and test/example/bench/build
+targets use phase `test`. Other declarations inherit the file's phase. Rust source
+uses inherit their source file's phase, independently of the manifest declaration.
+
+Rust parsing covers module paths, crate references, re-exports, and include macros.
+It does not expand macros, evaluate `cfg` or features, choose registry versions,
+or support Edition 2015 resolution. A missing edition, including a missing
+inherited workspace edition, defaults to 2015. Uncertain supported forms are findings. Cargo
+and project-specific Rust checks remain necessary.
+
+### Reader interface
+
+`readers/index.mjs` registers trusted reader objects. Tables select their names;
+there is no table-supplied executable plugin path. `scan(root, table, readers)`
+can instead receive an explicit registry. A reader has this shape:
+
+```js
+{
+	name: 'language',
+	files: ['**/*.ext'],
+	manifests: ['**/manifest.ext'], // optional
+	setup(manifests, paths) {},    // optional
+	edges(file, text) { return [{ kind: 'import', to: 'src/target.ext' }]; }
+}
+```
+
+Setup runs once per active reader per scan. It receives matching tracked texts as
+`{ file, text }` and all readable tracked paths. A setup failure is a finding and
+prevents that reader's edge calls; other readers continue. Readers must use the
+supplied texts and paths without reading project files or running project code.
+
+Edges use `to` and `kind`; optional `phase` is `runtime` or `test`, and optional
+`detail` is preserved. `import` denotes a repository path, `external` a module
+specifier, `external-program` a program name, and `launch` an executable path. A bare unqualified import with no
+tracked path or detail is treated as external. Reader diagnostic kinds from the
+exception list are also accepted and use the same permission and exception rules. Duplicate
+normalized edges are removed.
+
+The built-in Node reader is constructed by `createNodeReader(context)`; Rust
+exports an object. Registry context provides the root path, folders, pieces,
+owner lookup, ignored nested module paths, and `launchFiles`. These are scan data, not permission
+to perform filesystem I/O. Neither reader is exported as a package subpath.
+
+## Library and verification
 
 ```js
 import { scan, validateTable, checkFlows, draw, diagramBlock, checkDiagram } from '@crete/structure';
 ```
 
-The same functions are exported from `@crete/structure/scan`, `/schema`,
-`/flows` and `/draw`. `scan(root, table)` returns the inventory with its
-`problems`. `validateTable(table)` returns schema problems without reading the
-filesystem.
+The same functions are available from `/scan`, `/schema`, `/flows`, and `/draw`.
+`validateTable(table)` returns shape problems without filesystem access.
+`checkFlows(root, table)` validates first and returns `{ problems, dead }`, where
+`dead` contains `{ piece, reason }`. `scan` applies exceptions and returns
+`{ files, directories, edges, problems, outsideCoverage }`. Each normalized edge
+has `{ file, from, phase, kind, target, detail }`. Permitted computed edges also
+have `status: "permitted-dynamic"` and the declaration's `reason`. Callers should check `problems`
+for emptiness; diagnostic wording is not a structured API.
 
-## Tests
-
-`npm test` in this folder runs the regression tests, including a check that this
-repository follows its own table and that the packed package installs and checks
-an outside project.
+`npm test` runs the package tests, including the repository-policy check and an
+offline packed-install test through the installed bin symlink. `npm run selftest`
+runs the disposable rule checks. Both must exit 0 for a release to be ready.

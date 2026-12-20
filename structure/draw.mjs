@@ -1,12 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
-import { isCheck } from './flows.mjs';
+import { isCheck } from './schema.mjs';
 import { pieceFolders } from './folders.mjs';
-import { readLegacyTable } from './legacy.mjs';
-import { validateTable } from './schema.mjs';
-import { scan } from './scan.mjs';
 
 export const START = '<!-- factory:begin -->';
 export const END = '<!-- factory:end -->';
@@ -31,6 +24,8 @@ export function draw(table, inventory, { level = 1, focus, depth = 1 } = {}) {
   const visible = [...tree].filter(folder => inside(folder) && folderDepth(folder) <= limit && (folder !== '.' || focus === '.' || [...folders.values()].includes('.'))).sort();
   const ids = new Map(visible.map((folder, i) => [folder, `folder${i}`]));
   const station = name => ids.get(ancestor(folders.get(name)));
+  const dynamism = folder => pieces.filter(([name]) => station(name) === ids.get(folder)).flatMap(([name, row]) =>
+    Object.keys(row.dynamic ?? {}).map(phase => `${name}: ${phase} dynamic (unseen operations)`));
   const selected = new Set(pieces.map(([name]) => name));
   const inputs = table.inputs.filter(artifact => pieces.some(([, row]) => row.consumes.includes(artifact)));
   const outputs = table.deliverables.filter(artifact => pieces.some(([, row]) => row.produces.includes(artifact)));
@@ -44,11 +39,12 @@ export function draw(table, inventory, { level = 1, focus, depth = 1 } = {}) {
   function node(folder, indent) {
     const children = visible.filter(child => child !== folder && parent(child) === folder);
     const id = ids.get(folder);
+    const title = [folder, ...dynamism(folder)].map(label).join('<br/>');
     if (children.length) {
-      lines.push(`${indent}subgraph ${id}["${label(folder)}"]`, `${indent}  direction TB`);
+      lines.push(`${indent}subgraph ${id}["${title}"]`, `${indent}  direction TB`);
       for (const child of children) node(child, indent + '  ');
       lines.push(`${indent}end`);
-    } else lines.push(`${indent}${id}["${label(folder)}"]`);
+    } else lines.push(`${indent}${id}["${title}"]`);
   }
   for (const folder of visible.filter(folder => folder === '.' || !ids.has(parent(folder)))) node(folder, '  ');
   if (outputs.length) {
@@ -84,6 +80,15 @@ export function draw(table, inventory, { level = 1, focus, depth = 1 } = {}) {
   }
   const excepted = [...new Set(table.exceptions.filter(item => item.kind === 'dead-station' && selected.has(item.piece)).map(item => station(item.piece)))];
   if (excepted.length) lines.push('  classDef excepted fill:#fff4df,stroke:#a66b00,stroke-dasharray:5 5', `  class ${excepted.join(',')} excepted`);
+  for (const phase of ['test', 'runtime']) {
+    const stations = [...new Set(pieces.filter(([, row]) => row.dynamic?.[phase]).map(([name]) => station(name)))];
+    if (stations.length) {
+      lines.push(phase === 'runtime'
+        ? '  classDef dynamicRuntime fill:#ffe0e0,stroke:#b00020,stroke-width:3px,stroke-dasharray:none'
+        : '  classDef dynamicTest fill:#fff4df,stroke:#a66b00,stroke-dasharray:5 5');
+      lines.push(`  class ${stations.join(',')} dynamic${phase === 'runtime' ? 'Runtime' : 'Test'}`);
+    }
+  }
   return lines.join('\n') + '\n';
 }
 
@@ -97,24 +102,4 @@ export function checkDiagram(document, table, inventory, options) {
     return 'expected exactly one ordered pair of factory markers';
   }
   if (document.slice(start, end + END.length) !== diagramBlock(table, inventory, options)) return 'diagram is out of date; regenerate with draw';
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    const { values } = parseArgs({ options: { level: { type: 'string' }, focus: { type: 'string' }, depth: { type: 'string' }, check: { type: 'string' } } });
-    const options = { level: values.level === undefined ? 1 : Number(values.level), focus: values.focus, depth: values.depth === undefined ? 1 : Number(values.depth) };
-    const table = readLegacyTable(process.cwd());
-    const problems = validateTable(table);
-    if (problems.length) { console.error(problems.join('\n')); process.exitCode = 1; }
-    else {
-      const inventory = scan(process.cwd(), table);
-      if (values.check !== undefined) {
-        const problem = checkDiagram(readFileSync(values.check, 'utf8'), table, inventory, options);
-        if (problem) { console.error(`${values.check}: ${problem}`); process.exitCode = 1; }
-      } else process.stdout.write(draw(table, inventory, options));
-    }
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = 2;
-  }
 }

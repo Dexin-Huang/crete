@@ -3,10 +3,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "inventory": "node cli.mjs inventory",
-    "selftest": "node cli.mjs selftest",
-    "check": "node cli.mjs check",
-    "draw": "node cli.mjs draw"
+    "selftest": "node cli.mjs selftest"
   },
   "dependencies": {
     "@lezer/rust": "1.0.3",
@@ -14,7 +11,7 @@
     "typescript": "5.9.3",
     "smol-toml": "1.9.0"
   },
-  "version": "1.0.1",
+  "version": "1.1.0",
   "license": "MIT",
   "description": "Tracked-file ownership, dependency policies, artifact flows and structure diagrams",
   "engines": {
@@ -28,13 +25,12 @@
     "./scan": "./scan.mjs",
     "./flows": "./flows.mjs",
     "./draw": "./draw.mjs",
-    "./schema": "./schema.mjs",
-    "./readers/node": "./readers/node.mjs"
+    "./schema": "./schema.mjs"
   },
   "files": [
     "cli.mjs",
     "index.mjs",
-    "legacy.mjs",
+    "tracked.mjs",
     "scan.mjs",
     "schema.mjs",
     "flows.mjs",
@@ -49,6 +45,10 @@
     "test/cli.test.mjs",
     "test/rust.test.mjs",
     "test/registry.test.mjs",
-    "README.md"
+    "README.md",
+    "test/release.test.mjs",
+    "CHANGELOG.md",
+    "test/laws.test.mjs",
+    "test/review.test.mjs"
   ]
 }

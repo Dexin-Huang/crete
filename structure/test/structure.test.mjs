@@ -1,3 +1,5 @@
+import { validateTable } from '../schema.mjs';
+import { checkFlows } from '../flows.mjs';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -28,15 +30,15 @@ for (const source of [
 
 test('a directory import resolves to its index file, for every code extension', t => {
   for (const extension of ['ts', 'tsx', 'mjs', 'js']) {
-    const own = fixture(t, { 'packages/a/index.mjs': `import { repo } from './lib'; spawn('node', [new URL('packages/b/index.mjs', repo)]);`, [`packages/a/lib/index.${extension}`]: `export const repo = new URL('../../../', import.meta.url);` });
-    assert.match(own.result.problems.join('\n'), /launch -> b/, extension);
+    const own = fixture(t, { 'packages/a/index.mjs': `import { spawn } from 'node:child_process'; import { repo } from './lib'; spawn('node', [new URL('index.mjs', repo)]);`, [`packages/a/lib/index.${extension}`]: `export const repo = new URL('../../b/', import.meta.url);` });
+    assert.deepEqual(own.result.edges, [{ file: 'packages/a/index.mjs', from: 'a', phase: 'runtime', kind: 'external-program', target: 'node', detail: '' }, { file: 'packages/a/index.mjs', from: 'a', phase: 'runtime', kind: 'launch', target: 'b', detail: 'packages/b/index.mjs' }], extension);
     const cross = fixture(t, { 'packages/a/index.mjs': `import '../b/lib';`, [`packages/b/lib/index.${extension}`]: '' });
-    assert.match(cross.result.problems.join('\n'), /import -> b/, extension);
+    assert.deepEqual(cross.result.edges, [{ file: 'packages/a/index.mjs', from: 'a', phase: 'runtime', kind: 'import', target: 'b', detail: `packages/b/lib/index.${extension}` }], extension);
   }
 });
 
 test('a contract counts when the table names its root', t => {
-  const { result } = fixture(t, { 'contracts/land.schema.json': '{}\n' }, table => { table.artifacts.input.contract = 'contracts/land.schema.json'; });
+  const { result } = fixture(t, { 'contracts/land.schema.json': '{}\n' }, table => { table.artifacts.input.contract = 'contracts/land.schema.json'; table.pieces.contracts = { ...table.pieces.a, paths: ['contracts/**'] }; });
   assert.deepEqual(result.problems, []);
 });
 
@@ -68,23 +70,23 @@ test('client permission does not expose the rest of a piece', t => {
 
 for (const source of [
   `import {spawn} from 'node:child_process'; spawn('node', ['../b/index.mjs']);`,
-  `const entry = new URL('../b/index.mjs', import.meta.url); spawn('node', [entry]);`,
-  `const entry = join(import.meta.dirname, '../b/index.mjs'); execFile('node', [entry]);`,
-  `const entry = resolve(__dirname, '../b/index.mjs'); fork(entry);`,
-  `spawn('node', ['../b/' + 'index.mjs']);`,
-  `const dir = '../b/'; spawn('node', [dir + 'index.mjs']);`,
+  `import { spawn, execFile, fork } from "node:child_process"; const entry = new URL('../b/index.mjs', import.meta.url); spawn('node', [entry]);`,
+  `import { join } from "node:path"; import { spawn, execFile, fork } from "node:child_process"; const entry = join(import.meta.dirname, '../b/index.mjs'); execFile('node', [entry]);`,
+  `import { resolve } from "node:path"; import { spawn, execFile, fork } from "node:child_process"; const entry = resolve(__dirname, '../b/index.mjs'); fork(entry);`,
+  `import { spawn, execFile, fork } from "node:child_process"; spawn('node', ['../b/' + 'index.mjs']);`,
+  `import { spawn, execFile, fork } from "node:child_process"; const dir = '../b/'; spawn('node', [dir + 'index.mjs']);`,
 ]) test(`rejects a path launch: ${source}`, t => {
   assert.match(fixture(t, { 'packages/a/index.mjs': source }).result.problems.join('\n'), /launch -> b/);
 });
 
 test('JSON command arrays participate in launch policy', t => {
   const files = { 'packages/a/config.json': JSON.stringify({ command: ['node', '${REPO}/packages/b/index.mjs'] }) };
-  assert.match(fixture(t, files).result.problems.join('\n'), /launch -> b/);
-  assert.deepEqual(fixture(t, files, table => { table.pieces.a.launches = ['b']; }).result.problems, []);
+  assert.match(fixture(t, files, table => { table.launchFiles = ['packages/a/config.json']; }).result.problems.join('\n'), /launch -> b/);
+  assert.deepEqual(fixture(t, files, table => { table.launchFiles = ['packages/a/config.json']; table.pieces.a.launches = ['b']; }).result.problems, []);
 });
 
 for (const extension of ['py', 'sh']) test(`launches include ${extension} entry files`, t => {
-  const { result } = fixture(t, { 'packages/a/index.mjs': `spawn('interpreter', ['../b/entry.${extension}']);`, [`packages/b/entry.${extension}`]: '' });
+  const { result } = fixture(t, { 'packages/a/index.mjs': `import { spawn, execFile, fork } from "node:child_process"; spawn('${extension === 'py' ? 'python3' : 'sh'}', ['../b/entry.${extension}']);`, [`packages/b/entry.${extension}`]: '' });
   assert.match(result.problems.join('\n'), /launch -> b/);
 });
 
@@ -96,13 +98,13 @@ test('ordinary directory names are not repository launch paths', t => {
 });
 
 test('directory launches use declared folders in any layout', t => {
-  const { result } = fixture(t, { 'packages/a/config.json': JSON.stringify({ command: ['node', '${REPO}/packages/b'] }) });
+  const { result } = fixture(t, { 'packages/a/config.json': JSON.stringify({ command: ['node', '${REPO}/packages/b'] }) }, table => { table.launchFiles = ['packages/a/config.json']; });
   assert.match(result.problems.join('\n'), /launch -> b \[packages\/b\]/);
 });
 
 test('an imported constant supplies a launch path', t => {
-  const { result } = fixture(t, { 'packages/a/path.mjs': `export const repo = new URL('../../', import.meta.url);`, 'packages/a/index.mjs': `import { repo } from './path.mjs'; spawn('node', [new URL('packages/b/index.mjs', repo)]);` });
-  assert.match(result.problems.join('\n'), /launch -> b/);
+  const { result } = fixture(t, { 'packages/a/path.mjs': `export const repo = new URL('../b/', import.meta.url);`, 'packages/a/index.mjs': `import { spawn } from 'node:child_process'; import { repo } from './path.mjs'; spawn('node', [new URL('index.mjs', repo)]);` });
+  assert.deepEqual(result.edges, [{ file: 'packages/a/index.mjs', from: 'a', phase: 'runtime', kind: 'external-program', target: 'node', detail: '' }, { file: 'packages/a/index.mjs', from: 'a', phase: 'runtime', kind: 'launch', target: 'b', detail: 'packages/b/index.mjs' }]);
 });
 
 test('unowned code, including native code, fails', t => {
@@ -128,11 +130,11 @@ test('a root piece owns only files outside deeper pieces regardless of row order
 });
 
 test('a root piece never owns imports or launches outside the repository', t => {
-  const { result } = fixture(t, { 'loose.mjs': "import '../outside.mjs'; spawn('node', ['../outside.mjs']);" }, table => {
+  const { result } = fixture(t, { 'loose.mjs': "import { spawn } from 'node:child_process'; import '../outside.mjs'; spawn('node', ['../outside.mjs']);" }, table => {
     table.pieces.root = { ...table.pieces.a, paths: ['**'] };
   });
-  assert.deepEqual(result.problems, ['loose.mjs (runtime): unowned-import -> ../outside.mjs [../outside.mjs]']);
-  assert.equal(result.edges.length, 1);
+  assert.deepEqual(result.problems, ['loose.mjs (runtime): unowned-import -> ../outside.mjs [../outside.mjs]', 'loose.mjs (runtime): unowned-launch -> ../outside.mjs']);
+  assert.equal(result.edges.length, 3);
 });
 
 test('a parent owns its subtree minus child pieces and uses each owners permissions', t => {
@@ -189,7 +191,7 @@ test('a piece without code still needs a row', t => {
 });
 
 test('malformed package manifests fail instead of skipping dependency checks', t => {
-  assert.match(fixture(t, { 'packages/a/package.json': '{ broken' }).result.problems.join('\n'), /invalid package manifest JSON/);
+  assert.deepEqual(fixture(t, { 'packages/a/package.json': '{ broken' }).result.problems, ['packages/a/package.json (runtime): invalid -> unparseable JSON']);
 });
 
 for (const path of ['packages/new', 'packages/a/linked.mjs']) test(`symlinks cannot hide code or a piece: ${path}`, t => {
@@ -214,7 +216,8 @@ test('exceptions are exact and must still occur', t => {
   assert.deepEqual(fixture(t, files, exempt).result.problems, []);
   assert.match(fixture(t, {}, exempt).result.problems.join('\n'), /stale or invalid exception/);
   assert.match(fixture(t, { 'packages/a/index.mjs': `import(other);` }, exempt).result.problems.join('\n'), /computed -> import\(other\)/);
-  assert.match(fixture(t, files, table => { table.exceptions = [{ ...exception, reason: '' }]; }).result.problems.join('\n'), /computed/);
+  const invalid = fixture(t, files, table => { table.exceptions = [{ ...exception, reason: '' }]; }).table;
+  assert.deepEqual(validateTable(invalid), ['exceptions[0] computed reason: expected a non-empty string', 'exceptions[0]: stale or invalid exception']);
 });
 
 test('an exception becomes stale when the table permits its edge', t => {
@@ -224,8 +227,9 @@ test('an exception becomes stale when the table permits its edge', t => {
   assert.match(result.problems.join('\n'), /stale or invalid exception/);
 });
 
-for (const specifier of ['fs', 'node:not-real', 'left-pad', '@example/private-sdk', '/abs/a.mjs', '@example/unknown']) test(`rejects unapproved external: ${specifier}`, t => {
-  assert.notEqual(fixture(t, { 'packages/a/index.mjs': `import '${specifier}';` }).result.problems.length, 0);
+for (const specifier of ['node:not-real', 'left-pad', '@example/private-sdk', '/abs/a.mjs', '@example/unknown']) test(`rejects unapproved external: ${specifier}`, t => {
+  const expected = specifier.startsWith('node:') ? `invalid -> ${specifier} [not a Node built-in]` : `external -> ${specifier}`;
+  assert.deepEqual(fixture(t, { 'packages/a/index.mjs': `import '${specifier}';` }).result.problems, [`packages/a/index.mjs (runtime): ${expected}`]);
 });
 
 for (const dependencies of ['empty', 'absent', ['@example/foundation']]) test(`strict manifests enforce ${JSON.stringify(dependencies)} and import guarantees`, t => {
@@ -236,7 +240,7 @@ for (const dependencies of ['empty', 'absent', ['@example/foundation']]) test(`s
     node: { names: ['@example/a'], noNestedModules: true, exactPackageImports: true, noCrossPieceRelativeImports: true, lexicalLoads: true,
       manifest: { paths: ['packages/a/package.json'], fields: { dependencies, optionalDependencies: dependencies === 'empty' ? 'empty' : 'absent', peerDependencies: 'absent', bundleDependencies: 'absent', bundledDependencies: 'absent', devDependencies: 'absent' } } },
   };
-  const baseline = hasDependency ? { dependencies: { '@example/foundation': '1' } } : {};
+  const baseline = hasDependency ? { dependencies: { '@example/foundation': '1' } } : dependencies === 'empty' ? { dependencies: {}, optionalDependencies: {} } : {};
   const configure = table => {
     table.pieces.a = { ...strict, readers: ['node'], kind: 'runtime', consumes: table.pieces.a.consumes, produces: table.pieces.a.produces };
     table.pieces.foundation = { ...table.pieces.b, paths: ['packages/b/**'], node: { names: ['@example/foundation'] } };
@@ -267,7 +271,7 @@ test('forbidden text applies to Node source but not JSON data or manifests', t =
   }, table => {
     table.pieces.a.node = { forbiddenText: [{ pattern: 'private-sdk', paths: ['packages/a/**'] }] };
   });
-  assert.deepEqual(result.problems, ['packages/a/index.mjs: forbidden source text private-sdk']);
+  assert.deepEqual(result.problems, ['packages/a/index.mjs (runtime): invalid -> forbidden source text private-sdk']);
   assert.ok(result.files.includes('packages/a/config.json'));
   assert.ok(result.files.includes('packages/a/package.json'));
 });
@@ -286,10 +290,22 @@ test('exact package imports reject own-package subpaths but allow the package na
 });
 
 test('the strict rows retain lexical checks inside generated Node programs', t => {
-  for (const program of [`import('@example/worker')`, `require('@example/gateway')`]) {
-    const { result } = fixture(t, { 'packages/a/index.mjs': `spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(program)}]);` }, table => { table.pieces.a.node = { lexicalLoads: true }; });
-    assert.notEqual(result.problems.length, 0);
+  for (const [program, target] of [[`import('@example/worker')`, '@example/worker'], [`require('@example/gateway')`, '@example/gateway']]) {
+    const call = `spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(program)}])`;
+    const { result } = fixture(t, { 'packages/a/index.mjs': `import { spawn } from "node:child_process"; ${call};` }, table => { table.pieces.a.node = { lexicalLoads: true }; });
+    assert.deepEqual(result.problems, [
+      `packages/a/index.mjs (runtime): external -> ${target}`,
+      `packages/a/index.mjs (runtime): computed -> ${call}`,
+    ]);
   }
+});
+
+test('lexicalLoads checks strings and comments without a launch', t => {
+  const { result } = fixture(t, { 'packages/a/index.mjs': `const source = "import('@example/worker')"; // require('@example/gateway')` }, table => { table.pieces.a.node = { lexicalLoads: true }; });
+  assert.deepEqual(result.problems, [
+    'packages/a/index.mjs (runtime): external -> @example/worker',
+    'packages/a/index.mjs (runtime): external -> @example/gateway',
+  ]);
 });
 
 test('untracked and ignored files and symlinks stay outside the scan', t => {
@@ -390,10 +406,9 @@ test('a check cannot become live by declaring a deliverable or bootstrap its gua
     table.pieces.guard.produces = ['output'];
     table.pieces.guard.guards = ['a'];
     table.pieces.a.consumes = ['output'];
-    table.pieces.b.produces = ['middle'];
+    table.pieces.b.produces = ['middle', 'output'];
   });
-  assert.match(result.problems.join('\n'), /dead station guard/);
-  assert.match(result.problems.join('\n'), /dead station a/);
+  assert.deepEqual(result.problems, ['dead station a: no path from an input', 'dead station b: no path from an input', 'dead station guard: no guarded station on a path from an input to a deliverable']);
 });
 
 test('test-only pieces cannot bypass the verdict rule by declaring runtime kind', t => {
@@ -408,7 +423,7 @@ test('dead-station exceptions are exact, reasoned, and expire when guarded', t =
   });
   assert.deepEqual(result.problems, []);
   table.exceptions[0].reason = ' ';
-  assert.match(scan(dir, table).problems.join('\n'), /dead station guard/);
+  assert.deepEqual(validateTable(table), ['exceptions[0] dead station guard reason: expected a non-empty string', 'exceptions[0]: stale or invalid exception']);
   table.exceptions[0].reason = 'No guarded station yet.';
   table.exceptions[0].piece = 'missing';
   assert.match(scan(dir, table).problems.join('\n'), /stale or invalid exception/);
@@ -446,7 +461,10 @@ test('flow schema rejects omitted lists, duplicates, bad metadata, and dangling 
     [table => { table.artifacts.input.kind = 'unknown'; }, /unknown artifact kind/],
     [table => { table.pieces.a.consumes = ['middle']; }, /input input: nobody consumes/],
     [table => { table.pieces.b.produces = []; }, /deliverable output: nobody produces/],
-  ]) assert.match(fixture(t, {}, mutate).result.problems.join('\n'), expected);
+  ]) {
+    const { dir, table } = fixture(t, {}, mutate);
+    assert.match(checkFlows(dir, table).problems.join('\n'), expected);
+  }
 });
 
 test('diagram drift and missing, duplicated, or reversed markers fail', t => {
@@ -490,7 +508,7 @@ test('drawing includes real scanned dependencies but never unused permissions', 
   table.pieces.b.imports.runtime = ['a'];
   table.pieces.b.launches = ['a'];
   assert.equal(draw(table, scan(dir, table), { level: 2 }), before);
-  writeFileSync(join(dir, 'packages/b/index.mjs'), "spawn('node', ['../a/index.mjs']);");
+  writeFileSync(join(dir, 'packages/b/index.mjs'), "import { spawn } from 'node:child_process'; spawn('node', ['../a/index.mjs']);");
   const after = scan(dir, table);
   assert.match(draw(table, after, { level: 2 }), /"launch"/);
   assert.match(checkDiagram(diagramBlock(table, result, { level: 2 }), table, after, { level: 2 }), /out of date/);
@@ -546,8 +564,8 @@ test('root and parent pieces are their folders even with deeper children', t => 
 test('draw CLI supports numeric levels, subtree focus, and freshness', t => {
   const { table, result, dir } = fixture(t);
   writeFileSync(join(dir, 'structure.json'), JSON.stringify(table));
-  const cli = fileURLToPath(new URL('../draw.mjs', import.meta.url));
-  const run = args => spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: 'utf8' });
+  const cli = fileURLToPath(new URL('../cli.mjs', import.meta.url));
+  const run = args => spawnSync(process.execPath, [cli, 'draw', ...args], { cwd: dir, encoding: 'utf8' });
   const options = { focus: 'packages', depth: 2 };
   const args = ['--focus', 'packages', '--depth', '2'];
   assert.equal(run(args).status, 0);
@@ -571,7 +589,7 @@ test('reader coverage includes nested dot folders and dot files', t => {
   const files = Object.fromEntries(sources.map(file => [file, "import 'forbidden';"]));
   files['packages/a/.cache/.gen/x.mjs'] += " import '../../../b/index.mjs';";
   files['packages/a/.cache/.gen/.commands.json'] = JSON.stringify({ driver: ['node', '${REPO}/packages/b/index.mjs'] });
-  const configure = table => { table.pieces.github = { ...table.pieces.a, paths: ['.github/**'] }; };
+  const configure = table => { table.launchFiles = ['**/.commands.json']; table.pieces.github = { ...table.pieces.a, paths: ['.github/**'] }; };
   const { result } = fixture(t, files, configure);
   for (const file of Object.keys(files)) assert.ok(result.files.includes(file), file);
   for (const file of sources) assert.ok(result.edges.some(edge => edge.file === file && edge.kind === 'external' && edge.target === 'forbidden'), file);
@@ -589,17 +607,17 @@ test('forbiddenText globs include nested dot paths', t => {
   const { result } = fixture(t, { [file]: 'const forbidden = true;' }, table => {
     table.pieces.a.node = { forbiddenText: [{ paths: ['**'], pattern: 'forbidden' }] };
   });
-  assert.deepEqual(result.problems, [`${file}: forbidden source text forbidden`]);
+  assert.deepEqual(result.problems, [`${file} (runtime): invalid -> forbidden source text forbidden`]);
 });
 
 for (const kind of ['import', 'launch']) test(`${kind} permission globs cover dot paths`, t => {
   const target = 'packages/b/.hidden/entry.mjs';
-  const source = kind === 'import' ? "import '../b/.hidden/entry.mjs';" : "spawn('node', ['../b/.hidden/entry.mjs']);";
+  const source = kind === 'import' ? "import '../b/.hidden/entry.mjs';" : "import { spawn } from 'node:child_process'; spawn('node', ['../b/.hidden/entry.mjs']);";
   const { result } = fixture(t, { 'packages/a/index.mjs': source, [target]: '' }, table => {
     const permissions = kind === 'import' ? table.pieces.a.imports.runtime : table.pieces.a.launches;
     permissions.push({ piece: 'b', paths: ['packages/b/**'] });
   });
-  assert.deepEqual(result.edges.map(({ kind, detail }) => ({ kind, detail })), [{ kind, detail: target }]);
+  assert.deepEqual(result.edges.map(({ kind, detail }) => ({ kind, detail })), [...(kind === 'launch' ? [{ kind: 'external-program', detail: '' }] : []), { kind, detail: target }]);
   assert.deepEqual(result.problems, []);
 });
 
@@ -618,7 +636,7 @@ test('manifest policy globs include dot paths', t => {
   const { result } = fixture(t, { [file]: '{"dependencies": {}}' }, table => {
     table.pieces.a.node = { manifest: { paths: ['**/package.json'], fields: { dependencies: 'absent' } } };
   });
-  assert.deepEqual(result.problems, [`${file}: manifest dependencies must be "absent"`]);
+  assert.deepEqual(result.problems, [`${file} (runtime): invalid -> manifest dependencies must be "absent"`]);
 });
 
 test('contractRoots globs cover dot paths', t => {
@@ -762,11 +780,11 @@ test('node reader factory exposes v1 methods and resets its tracked index', asyn
   assert.equal(reader.name, 'node');
   assert.ok(reader.files.includes('**/*.ts'));
   reader.setup([{ file: 'src/path.mjs', text: "export const entry = new URL('../other/', import.meta.url);" }]);
-  const source = "import { entry } from './path.mjs'; spawn('node', [new URL('run.mjs', entry)]);";
+  const source = "import { spawn } from 'node:child_process'; import { entry } from './path.mjs'; spawn('node', [new URL('run.mjs', entry)]);";
   assert.ok(reader.edges('src/app.mjs', source).some(edge => edge.kind === 'launch' && edge.to === 'other/run.mjs'));
   reader.setup([]);
   assert.ok(!reader.edges('src/app.mjs', source).some(edge => edge.kind === 'launch' && edge.to === 'other/run.mjs'));
-  assert.deepEqual(reader.edges('package.json', JSON.stringify({ devDependencies: { example: '1' } })), [{ kind: 'external', to: 'example' }]);
+  assert.deepEqual(reader.edges('package.json', JSON.stringify({ devDependencies: { example: '1' } })), [{ kind: 'external', to: 'example', phase: 'test' }]);
 });
 
 
@@ -788,7 +806,8 @@ for (const [label, mutate] of [
   ['dependency exception', table => { table.exceptions = [{ file: 'packages/a/index.mjs', phase: 'runtime', kind: 'computed', target: 'x', detail: '', reason: 'test', extra: true }]; }],
   ['dead exception', table => { table.exceptions = [{ kind: 'dead-station', piece: 'a', reason: 'test', extra: true }]; }],
 ]) test(`schema rejects unknown fields in ${label}`, t => {
-  assert.match(fixture(t, {}, mutate).result.problems.join('\n'), /unknown field/);
+  const { table } = fixture(t, {}, mutate);
+  assert.match(validateTable(table).join('\n'), /unknown field/);
 });
 
 for (const [label, mutate] of [
@@ -811,9 +830,28 @@ for (const [label, mutate] of [
   ['artifact absolute', table => { table.artifacts.input.contract = '/outside.md'; }],
   ['exception phase', table => { table.exceptions = [{ file: 'packages/a/index.mjs', phase: 'maybe', kind: 'computed', target: 'x', detail: '', reason: 'why' }]; }],
 ]) test(`schema rejects malformed ${label}`, t => {
-  let result;
-  assert.doesNotThrow(() => { result = fixture(t, {}, mutate).result; });
-  assert.ok(result.problems.length, label);
+  const { table } = fixture(t, {}, mutate);
+  const expected = {
+    "pieceRoots": "pieceRoots: expected a list of strings",
+    "testPaths": "testPaths: expected a list of portable repository paths or globs",
+    "external": "a.external.runtime: expected a list of strings",
+    "external pattern": "a.external.test: expected a list of portable repository paths or globs",
+    "imports": "a.imports.test: expected a list of permissions",
+    "permission": "a.launches[0].paths: expected a list of strings",
+    "permission target": "a.imports.runtime[0]: expected a map",
+    "permission path": "a.imports.runtime[0].paths: expected a list of portable repository paths or globs",
+    "testOnly": "a.testOnly: expected a boolean",
+    "readers missing": "a.readers: expected a list of strings",
+    "readers duplicate": "a.readers: duplicate reader",
+    "meta": "a.meta: expected a map",
+    "node bool": "a.node.lexicalLoads: expected a boolean",
+    "node names": "a.node.names: expected a list of strings",
+    "node pattern": "a.node.forbiddenText[0]: invalid regular expression",
+    "node fields": "a.node.manifest.fields.dependencies: expected a list of strings",
+    "artifact absolute": "input: contract must name an existing file under contractRoots (portable repository path required)",
+    "exception phase": "exceptions[0].phase: expected runtime or test"
+};
+  assert.deepEqual(validateTable(table), [expected[label]]);
 });
 
 test('schema permits opaque nested meta and declared manifest field maps without mutating the table', t => {

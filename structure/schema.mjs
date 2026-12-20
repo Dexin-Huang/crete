@@ -2,9 +2,10 @@ import { pieceFolder } from './folders.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const portable = value => typeof value === 'string' && value.length > 0 && !value.startsWith('/') && !/^[A-Za-z]:/.test(value) && !/[\\\0\r\n]/.test(value) && !value.split('/').includes('..');
-const KINDS = ['import', 'launch', 'external', 'computed', 'invalid', 'unowned-import', 'relative-import', 'package-subpath'];
+const KINDS = ['import', 'launch', 'external', 'external-program', 'computed', 'invalid', 'unowned-import', 'unowned-launch', 'relative-import', 'package-subpath'];
 
-// v1 has no previous published schema major. Future adapters must preserve old laws.
+const CHECK_KINDS = ['check', 'harness', 'verification'];
+export const isCheck = row => CHECK_KINDS.includes(row.kind);
 export function validateTable(table) {
   const problems = [];
   const bad = (at, message) => problems.push(`${at}: ${message}`);
@@ -40,7 +41,8 @@ export function validateTable(table) {
   }
   if (!object(table) || !Number.isSafeInteger(table.version) || table.version <= 0) return ['version: expected a positive integer schema major (v1 accepts only 1)'];
   if (table.version !== 1) return [`version: unsupported schema major ${table.version}; v1 accepts only 1 (no published version 0)`];
-  record(table, 'table', ['version', 'pieceRoots', 'testPaths', 'contractRoots', 'artifacts', 'inputs', 'deliverables', 'pieces', 'exceptions']);
+  record(table, 'table', ['version', 'pieceRoots', 'testPaths', 'contractRoots', 'artifacts', 'inputs', 'deliverables', 'pieces', 'exceptions', 'launchFiles']);
+  if ('launchFiles' in table) list(table.launchFiles, 'launchFiles', { paths: true });
   for (const key of ['pieceRoots', 'testPaths', 'contractRoots']) list(table[key], key, { paths: true, nonempty: key === 'contractRoots' });
   for (const key of ['inputs', 'deliverables']) list(table[key], key, { unique: true, noun: 'artifact' });
   if (record(table.artifacts, 'artifacts')) for (const [name, artifact] of Object.entries(table.artifacts)) {
@@ -52,22 +54,34 @@ export function validateTable(table) {
   }
   if (record(table.pieces, 'pieces')) for (const [name, row] of Object.entries(table.pieces)) {
     string(name, 'piece name');
-    if (!record(row, name, ['paths', 'kind', 'consumes', 'produces', 'imports', 'launches', 'external', 'testPaths', 'testOnly', 'node', 'guards', 'command', 'readers', 'meta'])) continue;
+    if (!record(row, name, ['paths', 'kind', 'consumes', 'produces', 'imports', 'launches', 'external', 'testPaths', 'testOnly', 'node', 'guards', 'command', 'readers', 'meta', 'dynamic'])) continue;
     if (pieceFolder(row.paths) === undefined) bad(name, 'paths must name exactly one whole folder subtree (folder/** or ** for the root)');
-    if (!['runtime', 'check', 'harness', 'verification'].includes(row.kind)) bad(name, `unknown station kind ${row.kind}`);
+    if (!['runtime', ...CHECK_KINDS].includes(row.kind)) bad(name, `unknown station kind ${row.kind}`);
     for (const key of ['consumes', 'produces']) list(row[key], `${name}.${key}`, { unique: true, noun: 'artifact' });
     if (record(row.imports, `${name}.imports`, ['runtime', 'test'])) for (const phase of ['runtime', 'test']) permissions(row.imports[phase], `${name}.imports.${phase}`);
     permissions(row.launches, `${name}.launches`);
-    if (record(row.external, `${name}.external`, ['runtime', 'test'])) for (const phase of ['runtime', 'test']) list(row.external[phase], `${name}.external.${phase}`, { paths: true });
+    if (record(row.external, `${name}.external`, ['runtime', 'test', 'programs'])) {
+      for (const phase of ['runtime', 'test']) list(row.external[phase], `${name}.external.${phase}`, { paths: true });
+      if ('programs' in row.external && record(row.external.programs, `${name}.external.programs`, ['runtime', 'test'])) {
+        for (const phase of ['runtime', 'test']) list(row.external.programs[phase], `${name}.external.programs.${phase}`, { paths: true });
+      }
+    }
+    if ('dynamic' in row && record(row.dynamic, `${name}.dynamic`, ['runtime', 'test'])) {
+      if (!Object.keys(row.dynamic).length) bad(`${name}.dynamic`, 'expected at least one phase reason');
+      for (const [phase, reason] of Object.entries(row.dynamic)) string(reason, `${name}.dynamic.${phase}`);
+    }
     list(row.readers, `${name}.readers`, { unique: true, noun: 'reader' });
     if ('testPaths' in row) list(row.testPaths, `${name}.testPaths`, { paths: true });
     if ('testOnly' in row) boolean(row.testOnly, `${name}.testOnly`);
-    if (['check', 'harness', 'verification'].includes(row.kind) || 'guards' in row) list(row.guards, `${name}.guards`, { unique: true, noun: 'guarded piece' });
-    if (['check', 'harness', 'verification'].includes(row.kind) || 'command' in row) string(row.command, `${name}.command`);
+    if (isCheck(row)) {
+      list(row.guards, `${name}.guards`, { unique: true, noun: 'guarded piece' });
+      string(row.command, `${name}.command`);
+    } else for (const field of ['guards', 'command']) if (field in row) bad(name, `${field} is only allowed on check-kind pieces`);
     if ('meta' in row) record(row.meta, `${name}.meta`);
-    if (!('node' in row) || !record(row.node, `${name}.node`, ['names', 'noNestedModules', 'exactPackageImports', 'noCrossPieceRelativeImports', 'lexicalLoads', 'forbiddenText', 'manifest'])) continue;
+    if (!('node' in row) || !record(row.node, `${name}.node`, ['names', 'builtins', 'noNestedModules', 'exactPackageImports', 'noCrossPieceRelativeImports', 'lexicalLoads', 'forbiddenText', 'manifest'])) continue;
     const node = row.node;
-    if ('names' in node) list(node.names, `${name}.node.names`);
+    if ('names' in node) list(node.names, `${name}.node.names`, { unique: true, noun: 'alias' });
+    if ('builtins' in node) list(node.builtins, `${name}.node.builtins`, { paths: true, unique: true, noun: 'built-in' });
     for (const key of ['noNestedModules', 'exactPackageImports', 'noCrossPieceRelativeImports', 'lexicalLoads']) if (key in node) boolean(node[key], `${name}.node.${key}`);
     if ('forbiddenText' in node) {
       if (!Array.isArray(node.forbiddenText)) bad(`${name}.node.forbiddenText`, 'expected an array');
@@ -87,6 +101,15 @@ export function validateTable(table) {
       }
     }
   }
+  const aliases = new Map();
+  for (const [name, row] of Object.entries(table.pieces ?? {})) {
+    if (!Array.isArray(row?.node?.names)) continue;
+    for (const alias of row.node.names) {
+      if (!aliases.has(alias)) aliases.set(alias, new Set());
+      aliases.get(alias).add(name);
+    }
+  }
+  for (const [alias, owners] of aliases) if (owners.size !== 1) bad(`node.names ${alias}`, `expected one piece, found ${owners.size}`);
   if (!Array.isArray(table.exceptions)) bad('exceptions', 'expected an array');
   else table.exceptions.forEach((item, i) => {
     const at = `exceptions[${i}]`;

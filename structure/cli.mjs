@@ -1,21 +1,20 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { scan } from './scan.mjs';
 import { validateTable } from './schema.mjs';
 import { draw, checkDiagram } from './draw.mjs';
 import { selftest } from './selftest.mjs';
 
-const usage = 'usage: structure <check|scan --json|inventory|draw|selftest> [ROOT | --root ROOT]';
+const usage = 'usage: structure <check|scan --json|inventory|draw|selftest> [ROOT | --root ROOT] [--table FILE]';
 
-export function main(args = process.argv.slice(2)) {
+function main(args = process.argv.slice(2)) {
   try {
     const [command, ...rest] = args;
     const commands = {
-      check: ['root'], scan: ['root', 'json'], inventory: ['root', 'json'],
-      draw: ['root', 'level', 'focus', 'depth', 'check'], selftest: ['json'],
+      check: ['root', 'table'], scan: ['root', 'table', 'json'], inventory: ['root', 'table'],
+      draw: ['root', 'table', 'level', 'focus', 'depth', 'check'], selftest: ['json'],
     };
     if (!Object.hasOwn(commands, command)) throw new Error(usage);
     const options = Object.fromEntries(commands[command].map(name => [name, { type: name === 'json' ? 'boolean' : 'string' }]));
@@ -32,7 +31,7 @@ export function main(args = process.argv.slice(2)) {
       return result.failed ? 1 : 0;
     }
     const root = resolve(values.root ?? positionals[0] ?? process.cwd());
-    const table = JSON.parse(readFileSync(resolve(root, 'structure.json'), 'utf8'));
+    const table = JSON.parse(readFileSync(values.table === undefined ? resolve(root, 'structure.json') : resolve(values.table), 'utf8'));
     if (command === 'draw') {
       const drawing = { level: values.level === undefined ? 1 : Number(values.level), focus: values.focus, depth: values.depth === undefined ? 1 : Number(values.depth) };
       const problems = validateTable(table);
@@ -57,4 +56,4 @@ export function main(args = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main();
+process.exitCode = main();

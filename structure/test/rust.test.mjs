@@ -51,14 +51,14 @@ const app = 'crates/app/Cargo.toml';
 test('manifest declarations count independently of uses, workspace templates do not', () => {
   const read = fixture({ [src]: `pub use api::X; extern crate renamed as r; fn f() { wire_format::send(r::msg()); json::parse(); }` });
   assert.deepEqual(read('Cargo.toml'), []);
-  assert.deepEqual(read(app), [local('shared', 'api.rs'), local('wire'), local('a'), json, local('codegen'), local('unused')]);
+  assert.deepEqual(read(app), [local('shared', 'api.rs'), local('wire'), local('a'), json, { ...local('codegen'), phase: 'test' }, { ...local('unused'), phase: 'test' }]);
   assert.deepEqual(read(src), [local('shared', 'api.rs'), local('a'), local('wire'), json]);
 });
 
 test('extracts an unused path dependency from a target build table', () => {
   const before = fixture()(app);
   const after = fixture({ [app]: workspace[app] + `\n[target.x86_64-unknown-linux-gnu.build-dependencies.forbidden]\npath = '../forbidden'` })(app);
-  assert.deepEqual(after, [...before, local('forbidden')]);
+  assert.deepEqual(after, [...before, { ...local('forbidden'), phase: 'test' }]);
 });
 
 for (const source of [
@@ -360,5 +360,17 @@ test('a malformed manifest fails setup with its path', () => {
 
 test('missing workspace templates and untracked path targets never become registry packages', () => {
   const read = fixture({ [app]: workspace[app] + `\nabsent.workspace = true\nunknown = { path = '../missing' }` });
-  assert.deepEqual(read(app).slice(-2), [{ kind: 'computed', to: 'absent.workspace = true' }, { kind: 'computed', to: '../missing' }]);
+  assert.deepEqual(read(app).slice(-2), [{ kind: 'computed', to: 'absent.workspace = true', phase: 'test' }, { kind: 'computed', to: '../missing', phase: 'test' }]);
+});
+
+for (const source of [
+  'fn f(x: i32) { assert!(x > ::forbidden::MAX); }',
+  'fn f(x: u32) { assert!(x >> ::forbidden::SHIFT == 0); }',
+  'macro_rules! m { () => { if x { y } ::forbidden::run(); }; }',
+]) test(`absolute macro path after an operator or group: ${source}`, () => {
+  assert.deepEqual(fixture({ [src]: source })(src), [local('forbidden')]);
+});
+
+test('nested turbofish associated calls are not crate references', () => {
+  assert.deepEqual(fixture({ [src]: 'fn f() { assert_eq!(v, Vec::<Vec<u8>>::new()); }' })(src), []);
 });

@@ -1,13 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { fixture } from './fixtures.mjs';
 import { diagramBlock } from '../draw.mjs';
-import { readLegacyTable } from '../legacy.mjs';
-import { scan } from '../scan.mjs';
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const cli = join(packageRoot, 'cli.mjs');
@@ -24,7 +22,8 @@ test('package declares its v1 bin, exports and standalone runtime dependency', (
   assert.match(pkg.version, /^1\.\d+\.\d+$/);
   assert.ok(!pkg.private);
   assert.equal(pkg.bin.structure, './cli.mjs');
-  assert.equal(pkg.exports['./scan'], './scan.mjs');
+  assert.deepEqual(pkg.exports, { '.': './index.mjs', './scan': './scan.mjs', './flows': './flows.mjs', './draw': './draw.mjs', './schema': './schema.mjs' });
+  assert.deepEqual(pkg.scripts, { test: 'node --test test/*.test.mjs', selftest: 'node cli.mjs selftest' });
   assert.equal(pkg.dependencies.typescript, '5.9.3');
 });
 
@@ -33,8 +32,7 @@ test('check and inventory run against cwd, positional root, or --root', t => {
   for (const [cwd, args] of [[dir, ['check']], [packageRoot, ['check', dir]], [packageRoot, ['check', '--root', dir]]]) {
     const result = run(cwd, ...args);
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    assert.match(result.stdout, /Structure: [1-9][0-9]* files checked/);
-    assert.match(result.stdout, /outside dependency coverage/);
+    assert.equal(result.stdout, 'Structure: 2 files checked\n1 tracked files outside dependency coverage; use inventory for paths\n');
   }
   for (const args of [['scan', '--json'], ['inventory']]) {
     const result = run(dir, ...args);
@@ -49,8 +47,12 @@ test('check and inventory run against cwd, positional root, or --root', t => {
 test('CLI distinguishes findings, invalid invocation and unreadable input', t => {
   const { dir, table } = project(t);
   writeFileSync(join(dir, 'packages/a/index.mjs'), "import '../b/index.mjs';");
-  for (const args of [['check'], ['scan', '--json'], ['inventory']]) assert.equal(run(dir, ...args).status, 1);
-  assert.match(JSON.parse(run(dir, 'scan', '--json').stdout).problems.join('\n'), /import -> b/);
+  for (const args of [['check'], ['scan', '--json'], ['inventory']]) {
+    const result = run(dir, ...args);
+    assert.equal(result.status, 1);
+    if (args[0] === 'check') assert.equal(result.stdout, 'packages/a/index.mjs (runtime): import -> b [packages/b/index.mjs]\n1 tracked files outside dependency coverage; use inventory for paths\n');
+    else assert.deepEqual(JSON.parse(result.stdout).problems, ['packages/a/index.mjs (runtime): import -> b [packages/b/index.mjs]']);
+  }
   for (const args of [[], ['unknown'], ['check', '--wat'], ['check', '--json'], ['draw', '--level', '0'], ['scan'], ['selftest', '--focus', 'x'], ['check', dir, '--root', dir]]) {
     assert.equal(run(dir, ...args).status, 2, JSON.stringify(args));
   }
@@ -73,13 +75,7 @@ test('draw supports focus, depth and document checks relative to the governed ro
   assert.match(run(dir, 'draw', '--level', '2').stdout, /^flowchart LR/);
 });
 
-test('legacy checkout entry points still work from an external repository', t => {
-  const { dir } = project(t);
-  for (const entry of ['scan.mjs', 'draw.mjs']) {
-    const result = spawnSync(process.execPath, [join(packageRoot, entry)], { cwd: dir, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr + result.stdout);
-  }
-});
+
 
 test('packaged selftest needs no governed table', () => {
   const result = run(packageRoot, 'selftest', '--json');
@@ -89,43 +85,9 @@ test('packaged selftest needs no governed table', () => {
   assert.ok(report.passed >= 42);
 });
 
-test('legacy checkout commands accept pre-registry assignments while packaged v1 requires readers', t => {
-  const { dir, table } = project(t);
-  for (const row of Object.values(table.pieces)) delete row.readers;
-  writeFileSync(join(dir, 'structure.json'), JSON.stringify(table));
-  assert.equal(run(dir, 'check').status, 1);
-  for (const entry of ['scan.mjs', 'draw.mjs']) {
-    const result = spawnSync(process.execPath, [join(packageRoot, entry)], { cwd: dir, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr + result.stdout);
-  }
-  assert.equal(readFileSync(join(dir, 'structure.json'), 'utf8'), JSON.stringify(table));
-});
 
-test('legacy tables leave Rust files outside coverage while explicit v1 tables use the full registry', t => {
-  const sources = ['packages/a/lib.rs', 'packages/a/Cargo.toml'];
-  const { dir, table } = fixture(t, {
-    [sources[0]]: '',
-    [sources[1]]: '[package]\nname = "a"\nedition = "2021"\n',
-  });
-  const legacy = join(packageRoot, 'scan.mjs');
-  for (const explicit of [true, false]) {
-    if (!explicit) for (const row of Object.values(table.pieces)) delete row.readers;
-    const json = JSON.stringify(table);
-    writeFileSync(join(dir, 'structure.json'), json);
-    const checked = spawnSync(process.execPath, [legacy], { cwd: dir, encoding: 'utf8' });
-    assert.equal(checked.status, explicit ? 1 : 0, checked.stderr + checked.stdout);
-    const inventory = spawnSync(process.execPath, [legacy, '--inventory'], { cwd: dir, encoding: 'utf8' });
-    assert.equal(inventory.status, 0, inventory.stderr);
-    const result = JSON.parse(inventory.stdout);
-    assert.deepEqual(scan(dir, readLegacyTable(dir)), result);
-    for (const file of sources) {
-      assert.equal(result.outsideCoverage.includes(file), !explicit, file);
-      assert.ok(!result.files.includes(file), file);
-    }
-    assert.deepEqual(result.problems, explicit ? sources.slice().reverse().map(file => `${file}: no assigned reader for supported file`) : []);
-    assert.equal(readFileSync(join(dir, 'structure.json'), 'utf8'), json);
-  }
-});
+
+
 
 for (const [name, manifest] of [
   ['invalid TOML', '[package\n'],
@@ -154,4 +116,26 @@ for (const [name, manifest] of [
       assert.ok(inventory.problems.includes(`${file}: no assigned reader for supported file`));
     }
   }
+});
+
+test('--table reads an alternate table without changing the governed table', t => {
+  const { dir, table } = project(t);
+  const caller = fixture(t).dir;
+  mkdirSync(join(caller, 'tables'));
+  const alternate = join(caller, 'tables/alternate.json');
+  table.pieces.a.external.runtime = ['allowed'];
+  table.pieces.a.dynamic = { runtime: 'Fixture module selection.' };
+  writeFileSync(alternate, JSON.stringify(table));
+  writeFileSync(join(dir, 'packages/a/index.mjs'), "import 'allowed'; import(selected);");
+  const original = readFileSync(join(dir, 'structure.json'), 'utf8');
+  assert.equal(run(dir, 'check').status, 1);
+  for (const args of [['check'], ['inventory'], ['scan', '--json'], ['draw']]) {
+    const result = run(caller, ...args, dir, '--table', 'tables/alternate.json');
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    if (args[0] === 'draw') {
+      assert.match(result.stdout, /a: runtime dynamic/);
+      assert.notEqual(result.stdout, run(dir, 'draw').stdout);
+    }
+  }
+  assert.equal(readFileSync(join(dir, 'structure.json'), 'utf8'), original);
 });

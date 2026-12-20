@@ -1,58 +1,33 @@
-import { statSync } from 'node:fs';
-import { join } from 'node:path';
 import { matches } from './globs.mjs';
+import { validateTable, isCheck } from './schema.mjs';
+import { readTracked } from './tracked.mjs';
 
-export const isCheck = row => ['check', 'harness', 'verification'].includes(row.kind);
-
-export function checkFlows(root, table) {
-  const problems = [];
+export function checkFlows(root, table, files) {
+  const problems = files === undefined ? validateTable(table) : [];
+  if (problems.length) return { problems, dead: [] };
   const artifacts = table.artifacts;
-  if (!artifacts || typeof artifacts !== 'object' || Array.isArray(artifacts)) {
-    return { problems: ['artifacts: expected a map of named artifact contracts'], dead: [] };
-  }
-  const roots = table.contractRoots;
-  if (!Array.isArray(roots) || !roots.length || roots.some(root => typeof root !== 'string' || root.split('/').includes('..'))) {
-    return { problems: ['contractRoots: expected a list of repository paths or globs where contracts live'], dead: [] };
-  }
-  for (const [name, artifact] of Object.entries(artifacts)) {
-    if (!/^[a-z][a-z0-9-]*$/.test(name)) problems.push(`${name}: invalid artifact name`);
-    if (typeof artifact?.meaning !== 'string' || !artifact.meaning.trim() || /[\r\n]/.test(artifact.meaning)) {
-      problems.push(`${name}: artifact needs a one-line meaning`);
+  const tracked = new Set(files ?? readTracked(root).files);
+  for (const [name, { contract }] of Object.entries(artifacts)) {
+    if (!matches(contract, table.contractRoots) || !tracked.has(contract)) {
+      problems.push(`${name}: contract must name a tracked non-symlink file under contractRoots`);
     }
-    const contract = artifact?.contract;
-    const permitted = typeof contract === 'string' && !contract.split('/').includes('..') &&
-      (roots.includes(contract) || matches(contract, roots));
-    if (!permitted || !statSync(join(root, contract), { throwIfNoEntry: false })?.isFile()) {
-      problems.push(`${name}: contract must name an existing file under contractRoots`);
-    }
-    if (artifact?.kind !== undefined && artifact.kind !== 'verdict') problems.push(`${name}: unknown artifact kind ${artifact.kind}`);
   }
   function list(value, label) {
-    if (!Array.isArray(value) || value.some(name => typeof name !== 'string')) {
-      problems.push(`${label}: expected a list of artifact names`);
-      return [];
-    }
-    if (new Set(value).size !== value.length) problems.push(`${label}: duplicate artifact`);
     for (const name of value) if (!Object.hasOwn(artifacts, name)) problems.push(`${label}: undeclared artifact ${name}`);
     return value;
   }
   const inputs = list(table.inputs, 'inputs');
   const deliverables = list(table.deliverables, 'deliverables');
   const pieces = Object.entries(table.pieces).map(([name, row]) => {
-    if (!['runtime', 'check', 'harness', 'verification'].includes(row.kind)) problems.push(`${name}: unknown station kind ${row.kind}`);
-    if (isCheck(row)) {
-      if (!Array.isArray(row.guards) || row.guards.some(target => typeof target !== 'string')) problems.push(`${name}.guards: expected a list of pieces`);
-      else {
-        if (new Set(row.guards).size !== row.guards.length) problems.push(`${name}.guards: duplicate guarded piece`);
-        for (const target of row.guards) {
-          if (!Object.hasOwn(table.pieces, target)) problems.push(`${name}: unknown guarded piece ${target}`);
-          else if (isCheck(table.pieces[target]) || table.pieces[target].testOnly) problems.push(`${name}: cannot guard check-kind piece ${target}`);
-        }
-      }
-      if (typeof row.command !== 'string' || !row.command.trim()) problems.push(`${name}.command: expected a non-empty string`);
+    if (isCheck(row)) for (const target of row.guards) {
+      if (!Object.hasOwn(table.pieces, target)) problems.push(`${name}: unknown guarded piece ${target}`);
+      else if (isCheck(table.pieces[target]) || table.pieces[target].testOnly) problems.push(`${name}: cannot guard check-kind piece ${target}`);
     }
     return { name, check: isCheck(row), guards: row.guards, consumes: list(row.consumes, `${name}.consumes`), produces: list(row.produces, `${name}.produces`),
-      verification: row.testOnly || ['check', 'harness', 'verification'].includes(row.kind) };
+      verification: Boolean(row.testOnly) };
+  });
+  table.exceptions.forEach((item, i) => {
+    if ('from' in item && !Object.hasOwn(table.pieces, item.from)) problems.push(`exceptions[${i}].from: unknown piece ${item.from}`);
   });
   if (problems.length) return { problems, dead: [] };
 

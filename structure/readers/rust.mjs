@@ -15,7 +15,7 @@ function local(dir, value) {
 function* declarations(toml) {
   for (const section of [toml, ...Object.values(toml.target ?? {})]) {
     for (const [key, table] of Object.entries(section)) {
-      if (/^(?:(?:dev|build)[-_])?dependencies$/.test(key)) yield* Object.entries(table);
+      if (/^(?:(?:dev|build)[-_])?dependencies$/.test(key)) for (const [name, spec] of Object.entries(table)) yield [name, spec, key === 'dependencies' ? undefined : 'test'];
     }
   }
 }
@@ -64,9 +64,18 @@ function cargoIndex(manifests, paths) {
     const lib = toml.lib?.name ?? rustName(name);
     const source = toml.lib?.path ?? 'src/lib.rs';
     const to = local(dir, source);
-    const crate = { dir, name, lib, entry: to ? { kind: 'import', to } : computed(source), deps: new Map(), toml };
+    const crate = { dir, name, lib, entry: to ? { kind: 'import', to } : computed(source), deps: new Map(), manifestEdges: [], toml };
     crates.set(dir, crate);
-    for (const target of [to, ...(toml.bin ?? []).map(bin => bin.path && local(dir, bin.path))]) {
+    const targets = [
+      ...(toml.lib?.path !== undefined ? [[toml.lib.path, undefined]] : []),
+      ...['bin', 'test', 'example', 'bench'].flatMap(kind => (toml[kind] ?? []).filter(target => target.path !== undefined).map(target => [target.path, kind === 'bin' ? undefined : 'test'])),
+      ...(typeof toml.package.build === 'string' ? [[toml.package.build, 'test']] : []),
+    ];
+    for (const [value, phase] of targets) {
+      const target = typeof value === 'string' && local(dir, value);
+      crate.manifestEdges.push({ ...(target ? { kind: 'import', to: target } : computed(String(value))), ...(phase ? { phase } : {}) });
+    }
+    for (const target of [to, ...targets.map(([value]) => typeof value === 'string' && local(dir, value))]) {
       if (!target) continue;
       if (!entries.has(target)) entries.set(target, new Set());
       entries.get(target).add(crate);
@@ -95,8 +104,8 @@ function cargoIndex(manifests, paths) {
     const { dir, root, deps } = crate;
     const candidates = patches.get(root?.dir ?? dir);
     const edition = crate.toml.package.edition;
-    crate.legacy = (edition?.workspace ? root?.package?.edition : edition ?? '2015') === '2015';
-    for (const [key, declared] of declarations(crate.toml)) {
+    crate.legacy = ((edition?.workspace ? root?.package?.edition : edition) ?? '2015') === '2015';
+    for (const [key, declared, phase] of declarations(crate.toml)) {
       const shared = root?.dependencies;
       const spec = declared.workspace ? (shared && Object.hasOwn(shared, key) ? shared[key] : undefined) : declared;
       const base = declared.workspace ? root?.dir : dir;
@@ -107,6 +116,7 @@ function cargoIndex(manifests, paths) {
       const binding = target && key === target.name ? target.lib : rustName(key);
       if (!deps.has(binding)) deps.set(binding, []);
       const edges = deps.get(binding);
+      const start = edges.length;
       if (!spec) edges.push(computed(`${key}.workspace = true`));
       else if (spec.path) edges.push(target?.entry ?? computed(spec.path));
       else {
@@ -122,6 +132,7 @@ function cargoIndex(manifests, paths) {
         }
         if (edges.length === before) edges.push(external(pkg));
       }
+      crate.manifestEdges.push(...edges.slice(start).map(edge => ({ ...edge, ...(phase ? { phase } : {}) })));
     }
     delete crate.toml;
   }
@@ -308,8 +319,9 @@ function rustEdges(owners, file, text, entry) {
     const prev = skip(separator.prevSibling, 'prevSibling');
     const absolute = prev?.name === 'Identifier' ? beforePath.has(source(prev)) : prev?.name !== 'Metavariable';
     // The separator after a type argument list belongs to that type (Vec::<T>::new).
-    if (absolute && prev && (source(prev) === '>' || source(prev) === '>>' || prev.name.endsWith('Tokens'))) return;
     const id = absolute ? skip(separator.nextSibling) : prev;
+    if (absolute && prev && (source(prev) === '>' || source(prev) === '>>' || prev.name.endsWith('Tokens'))
+        && skip(id?.nextSibling)?.name !== '::') return;
     if (!absolute && skip(id.prevSibling, 'prevSibling')?.name === '::') return;
     if (id?.name === 'Identifier') return reference(name(id), absolute);
     if (id?.name !== 'Metavariable' || source(id) === '$crate') return;
@@ -322,7 +334,11 @@ function rustEdges(owners, file, text, entry) {
     add(computed(text.slice(absolute ? separator.from : id.from, end.to)));
   }
 
-  parser.parse(text).iterate({
+  const tree = parser.parse(text);
+  let invalid = false;
+  tree.iterate({ enter: ref => { if (ref.type.isError) invalid = true; } });
+  if (invalid) add({ kind: 'invalid', to: 'unparseable Rust' });
+  tree.iterate({
     enter(ref) {
       switch (ref.name) {
         case 'ModItem':
@@ -401,7 +417,7 @@ export default {
     const { crates, entries } = index;
     const dir = path.dirname(file);
     if (path.basename(file) === 'Cargo.toml') {
-      const edges = [...(crates.get(dir)?.deps.values() ?? [])].flat();
+      const edges = [...(crates.get(dir)?.manifestEdges ?? [])];
       if (index.overrideEdges.has(dir)) edges.push(...index.overrideEdges.get(dir));
       return edges;
     }

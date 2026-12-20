@@ -1,7 +1,9 @@
 {
   "version": 1,
   "pieceRoots": [
-    "*"
+    "*",
+    "structure/readers",
+    "structure/test"
   ],
   "testPaths": [
     "**/test/**",
@@ -12,7 +14,7 @@
   ],
   "artifacts": {
     "structure-table": {
-      "meaning": "A repository's structure.json: its pieces, permitted dependencies, artifacts and checks.",
+      "meaning": "A repository's structure.json: pieces, permissions and artifact flows.",
       "contract": "structure/README.md"
     },
     "source-tree": {
@@ -20,12 +22,16 @@
       "contract": "structure/README.md"
     },
     "structure-findings": {
-      "meaning": "The exit status, inventory and findings of structure check, scan, inventory or selftest.",
+      "meaning": "The inventory, findings and exit status of the structure checker.",
       "contract": "structure/README.md",
       "kind": "verdict"
     },
     "structure-diagram": {
-      "meaning": "The Mermaid drawing of the declared graph, or the freshness verdict of a marked document.",
+      "meaning": "The Mermaid drawing of the declared graph and observed dependencies.",
+      "contract": "structure/README.md"
+    },
+    "dependency-edges": {
+      "meaning": "Reader findings and dependencies extracted from tracked source text.",
       "contract": "structure/README.md"
     }
   },
@@ -43,25 +49,31 @@
         "structure/**"
       ],
       "imports": {
-        "runtime": [],
+        "runtime": [
+          {
+            "piece": "structure-readers",
+            "paths": [
+              "structure/readers/index.mjs"
+            ]
+          }
+        ],
         "test": []
       },
-      "launches": [
-        "crete"
-      ],
+      "launches": [],
       "external": {
         "runtime": [
           "minimatch",
           "@lezer/rust",
           "smol-toml",
-          "typescript",
-          "typescript/**"
+          "typescript"
         ],
-        "test": [
-          "minimatch",
-          "typescript",
-          "typescript/**"
-        ]
+        "test": [],
+        "programs": {
+          "runtime": [
+            "git"
+          ],
+          "test": []
+        }
       },
       "node": {
         "names": [
@@ -70,8 +82,9 @@
       },
       "kind": "runtime",
       "consumes": [
+        "source-tree",
         "structure-table",
-        "source-tree"
+        "dependency-edges"
       ],
       "produces": [
         "structure-findings",
@@ -79,10 +92,7 @@
       ],
       "readers": [
         "node"
-      ],
-      "meta": {
-        "launches": "Fixture paths and glob patterns in the checker's sources and tests read as launches; outside structure/ they fall to the root piece."
-      }
+      ]
     },
     "crete": {
       "paths": [
@@ -99,16 +109,105 @@
       },
       "kind": "check",
       "consumes": [
-        "source-tree"
+        "source-tree",
+        "structure-table"
       ],
       "produces": [],
       "guards": [
-        "structure"
+        "structure",
+        "structure-readers"
       ],
       "command": "npm test && node structure/cli.mjs check .",
       "readers": [
         "node"
       ]
+    },
+    "structure-readers": {
+      "paths": [
+        "structure/readers/**"
+      ],
+      "kind": "runtime",
+      "consumes": [
+        "source-tree"
+      ],
+      "produces": [
+        "dependency-edges"
+      ],
+      "imports": {
+        "runtime": [
+          {
+            "piece": "structure",
+            "paths": [
+              "structure/globs.mjs"
+            ]
+          }
+        ],
+        "test": []
+      },
+      "launches": [],
+      "external": {
+        "runtime": [
+          "typescript",
+          "@lezer/rust",
+          "smol-toml"
+        ],
+        "test": []
+      },
+      "readers": [
+        "node"
+      ],
+      "node": {
+        "builtins": [
+          "node:path",
+          "node:url",
+          "node:module"
+        ]
+      }
+    },
+    "structure-test": {
+      "paths": [
+        "structure/test/**"
+      ],
+      "kind": "check",
+      "testOnly": true,
+      "consumes": [
+        "source-tree",
+        "structure-table"
+      ],
+      "produces": [],
+      "guards": [
+        "structure",
+        "structure-readers"
+      ],
+      "command": "node --test structure/test/*.test.mjs",
+      "imports": {
+        "runtime": [],
+        "test": [
+          "structure",
+          "structure-readers"
+        ]
+      },
+      "launches": [
+        "structure"
+      ],
+      "external": {
+        "runtime": [],
+        "test": [],
+        "programs": {
+          "runtime": [],
+          "test": [
+            "git",
+            "node",
+            "npm"
+          ]
+        }
+      },
+      "readers": [
+        "node"
+      ],
+      "dynamic": {
+        "test": "Installs temporary package binaries and resolves dependency packages to test standalone distribution."
+      }
     }
   },
   "exceptions": []

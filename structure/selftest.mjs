@@ -1,8 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 import { scan } from './scan.mjs';
 import { checkDiagram, diagramBlock } from './draw.mjs';
 
@@ -22,7 +21,7 @@ export function selftest() {
       const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
       if (result.status !== 0) throw new Error(`selftest git ${args[0]}: ${result.stderr || result.error?.message}`);
     };
-    const piece = (path, consumes, produces) => ({ paths: [path + '/**'], kind: 'runtime', consumes, produces, readers: ['node'], imports: { runtime: [], test: [] }, launches: [], external: { runtime: [], test: [] } });
+    const piece = (path, consumes, produces) => ({ paths: [path + '/**'], kind: 'runtime', consumes, produces, readers: ['node'], imports: { runtime: [], test: [] }, launches: [], external: { runtime: [], test: [], programs: { runtime: ['node'], test: ['node'] } } });
     const table = {
       version: 1, pieceRoots: ['pieces/*'], testPaths: ['**/*.test.mjs'], contractRoots: ['contracts/**'],
       artifacts: Object.fromEntries(['input', 'middle', 'output', 'spare'].map(name => [name, { meaning: name, contract: 'contracts/flow.md' }])),
@@ -44,6 +43,54 @@ export function selftest() {
   const computed = { file: 'pieces/a/index.mjs', phase: 'runtime', kind: 'computed', target: 'import(name)', detail: '', reason: 'Fixture dynamic seam.' };
   try {
     run('clean', 'baseline');
+    run('program permissions', 'undeclared PATH program', ({ put }) => {
+      put('pieces/a/index.mjs', "import { spawnSync } from 'node:child_process'; spawnSync('git', args, { cwd });");
+    }, [/external-program -> git/]);
+    run('program permissions', 'runtime does not permit test', ({ table, put, git }) => {
+      table.pieces.a.external.programs.runtime.push('git');
+      put('pieces/a/run.test.mjs', "import { spawnSync } from 'node:child_process'; spawnSync('git');");
+      git('add', '--', 'pieces/a/run.test.mjs');
+    }, [/\(test\): external-program -> git/]);
+    run('interpreters', 'inline program is computed', ({ put }) => {
+      put('pieces/a/index.mjs', "import { spawnSync } from 'node:child_process'; spawnSync('node', ['-e', '1']);");
+    }, [/computed -> spawnSync/]);
+    run('launch declarations', 'ordinary JSON command is data', ({ put, git }) => {
+      put('pieces/a/data.json', '{"command":["till"]}'); git('add', '--', 'pieces/a/data.json');
+    });
+    run('launch declarations', 'selected JSON command is checked', ({ table, put, git }) => {
+      table.launchFiles = ['pieces/a/*.json'];
+      put('pieces/a/run.json', '{"command":["git"]}'); git('add', '--', 'pieces/a/run.json');
+    }, [/external-program -> git/]);
+    run('declared dynamism', 'computed inventory keeps its reason', ({ table, root, put }) => {
+      table.pieces.a.dynamic = { runtime: 'Fixture selection.' }; put('pieces/a/index.mjs', 'import(name);');
+      const inventory = scan(root, table);
+      return inventory.edges.some(edge => edge.kind === 'computed' && edge.status === 'permitted-dynamic' && edge.reason === 'Fixture selection.')
+        ? inventory.problems : ['computed inventory missing'];
+    });
+    run('declared dynamism', 'resolved dependencies still fail', ({ table, put }) => {
+      table.pieces.a.dynamic = { runtime: 'Fixture selection.' }; put('pieces/a/index.mjs', "import(name); import '../b/index.mjs';");
+    }, [/import -> b/]);
+    run('declared dynamism', 'unused phase is stale', ({ table }) => {
+      table.pieces.a.dynamic = { test: 'No matching operation.' };
+    }, [/stale dynamic declaration for test/]);
+    run('parse failures', 'dynamic cannot excuse malformed JSON', ({ table, put, git }) => {
+      table.pieces.a.dynamic = { runtime: 'Configured module.' };
+      put('pieces/a/index.mjs', 'import(name);');
+      put('pieces/a/package.json', '{broken'); git('add', '--', 'pieces/a/package.json');
+    }, [/invalid -> unparseable JSON/]);
+    run('interpreters', 'inline code retains trailing preload', ({ table, put }) => {
+      table.pieces.a.dynamic = { runtime: 'Inline program.' };
+      put('pieces/a/index.mjs', "import { spawnSync } from 'node:child_process'; spawnSync('node', ['-e', '1', '--require', '../b/index.mjs']);");
+    }, [/launch -> b/]);
+    run('interpreters', 'test mode checks later files', ({ put }) => {
+      put('pieces/a/index.mjs', "import { spawnSync } from 'node:child_process'; spawnSync('node', ['--test', './local.mjs', '../b/index.mjs']);");
+    }, [/launch -> b/]);
+    run('launch grammar', 'shell composition is computed', ({ put }) => {
+      put('pieces/a/index.mjs', "import { spawnSync } from 'node:child_process'; spawnSync('git', ['status', '&&', 'node', '../b/index.mjs'], { shell: true });");
+    }, [/computed -> spawnSync/]);
+    run('module bindings', 'bracket resolver remains an import', ({ put }) => {
+      put('pieces/a/index.mjs', "import.meta['resolve']('../b/index.mjs');");
+    }, [/import -> b/]);
     run('schema', 'unknown field', ({ table }) => { table.pieces.a.when = 'manual'; }, [/unknown field when/]);
     run('version', 'unsupported major', ({ table }) => { table.version = 2; }, [/version: unsupported/]);
     run('version', 'integer required', ({ table }) => { table.version = '1'; }, [/version: expected/]);
@@ -62,7 +109,7 @@ export function selftest() {
     run('missing rows', 'indexed directory needs a row', ({ put, git }) => { put('pieces/new/readme.md', 'new'); git('add', '--', 'pieces/new/readme.md'); }, [/piece has no row: pieces\/new/]);
     for (const [kind, source, expected] of [
       ['import', "import '../b/index.mjs';", /import -> b/],
-      ['launch', "spawn('node', ['../b/index.mjs']);", /launch -> b/],
+      ['launch', "import { spawn } from 'node:child_process'; spawn('node', ['../b/index.mjs']);", /launch -> b/],
       ['external', "import 'forbidden';", /external -> forbidden/],
       ['computed', 'import(name)', /computed -> import\(name\)/],
       ['invalid', "import 'node:not-a-builtin';", /invalid -> node:not-a-builtin/],
@@ -120,17 +167,4 @@ export function selftest() {
     rmSync(directory, { recursive: true, force: true });
   }
   return { cases, passed: cases.filter(item => item.passed).length, failed: cases.filter(item => !item.passed).length };
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    if (process.argv.slice(2).some(arg => arg !== '--json')) throw new Error('usage: selftest.mjs [--json]');
-    const result = selftest();
-    if (process.argv.includes('--json')) console.log(JSON.stringify(result, null, 2));
-    else {
-      for (const item of result.cases.filter(item => !item.passed)) console.error(`${item.rule}: ${item.name}: ${item.problems.join('; ')}`);
-      console.log(`Selftest: ${result.passed} passed, ${result.failed} failed`);
-    }
-    process.exitCode = result.failed ? 1 : 0;
-  } catch (error) { console.error(error.message); process.exitCode = 2; }
 }
