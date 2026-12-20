@@ -5,8 +5,8 @@ It reports ownership, dependency, artifact-flow, liveness, and coverage findings
 and draws the same graph as Mermaid. It parses source without executing project
 code or the check commands in the table.
 
-Package version 1.2.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
-See [changes in 1.2.0](CHANGELOG.md).
+Package version 1.2.1. Schema version 1. Requires Node >=22.19 and Git. MIT license.
+See [changes in 1.2.1](CHANGELOG.md).
 
 ## Install and run
 
@@ -21,7 +21,7 @@ npm pack ./structure --pack-destination /tmp
 In the consuming project:
 
 ```sh
-npm install --save-dev --save-exact /tmp/crete-structure-1.2.0.tgz
+npm install --save-dev --save-exact /tmp/crete-structure-1.2.1.tgz
 npx --no-install structure check
 ```
 
@@ -186,7 +186,13 @@ A dependency exception requires `file`, `phase`, `kind`, `target`, `detail`, and
 nonempty `reason`. Optional `from` must match the source piece when supplied.
 All matching fields use exact equality. Dependency kinds are `import`, `launch`,
 `external`, `external-program`, `computed`, `invalid`, `unowned-import`, `unowned-launch`,
-`relative-import`, and `package-subpath`.
+`untracked`, `relative-import`, and `package-subpath`.
+
+`untracked` is an import or launch of a path inside the repository that is neither a
+tracked file nor a folder holding one: generated output, an installed binary, a file
+that exists only where a test later runs. Its code is never read, so its own
+dependencies would otherwise pass silently. `target` is the path and `detail` is
+`import` or `launch`; it always fails unless an exception gives the reason.
 
 A dead-station exception is `{ "kind": "dead-station", "piece": "name",
 "reason": "..." }`. It excuses only that station's liveness finding. Exceptions

@@ -2,7 +2,7 @@ import { pieceFolder } from './folders.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const portable = value => typeof value === 'string' && value.length > 0 && !value.startsWith('/') && !/^[A-Za-z]:/.test(value) && !/[\\\0\r\n]/.test(value) && !value.split('/').includes('..');
-const KINDS = ['import', 'launch', 'external', 'external-program', 'computed', 'invalid', 'unowned-import', 'unowned-launch', 'relative-import', 'package-subpath'];
+const KINDS = ['import', 'launch', 'external', 'external-program', 'computed', 'invalid', 'unowned-import', 'unowned-launch', 'untracked', 'relative-import', 'package-subpath'];
 
 const CHECK_KINDS = ['check', 'harness', 'verification'];
 export const isCheck = row => CHECK_KINDS.includes(row.kind);

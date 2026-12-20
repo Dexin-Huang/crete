@@ -82,7 +82,8 @@ export function selftest() {
       table.pieces.a.dynamic = { runtime: 'Inline program.' };
       put('pieces/a/index.mjs', "import { spawnSync } from 'node:child_process'; spawnSync('node', ['-e', '1', '--require', '../b/index.mjs']);");
     }, [/launch -> b/]);
-    run('interpreters', 'test mode checks later files', ({ put }) => {
+    run('interpreters', 'test mode checks later files', ({ put, git }) => {
+      put('pieces/a/local.mjs', ''); git('add', '--', 'pieces/a/local.mjs');
       put('pieces/a/index.mjs', "import { spawnSync } from 'node:child_process'; spawnSync('node', ['--test', './local.mjs', '../b/index.mjs']);");
     }, [/launch -> b/]);
     run('launch grammar', 'shell composition is computed', ({ put }) => {

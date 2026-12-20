@@ -15,6 +15,9 @@ export function scan(root, table, registered) {
   const { files, directories, nestedModules, problems } = readTracked(root);
   const edges = [];
   const readable = new Set(files);
+  const trackedFolders = new Set(['', ...files.flatMap(file => file.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/')))]);
+  // A path inside the repository that is neither a tracked file nor a folder holding one: its code is never read.
+  const untracked = to => !to.startsWith('/') && !to.startsWith('../') && !readable.has(to) && !trackedFolders.has(to.replace(/\/$/, ''));
   const pieces = Object.entries(table.pieces);
   const folders = pieceFolders(table);
   const owners = file => ownersOf(file, folders);
@@ -82,6 +85,7 @@ export function scan(root, table, registered) {
           const target = owner(directory ? to.replace(/\/$/, '') + '/' : to);
           const local = kind === 'launch' || detail !== undefined || directory || readable.has(to) || to.startsWith('.') || to.startsWith('/') || to.includes('/');
           if (!local) add(file, 'external', to, detail, edgePhase);
+          else if (untracked(to)) add(file, 'untracked', to, kind, edgePhase);
           else if (!target) add(file, `unowned-${kind}`, to, kind === 'import' ? detail ?? to : detail, edgePhase);
           else if (target !== owner(file)) add(file, kind, target, detail ?? to, edgePhase);
         } else add(file, kind, to, detail, edgePhase);

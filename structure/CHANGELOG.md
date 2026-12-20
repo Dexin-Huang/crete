@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1
+
+- An import or launch of a path inside the repository that git does not track
+  (generated output, installed binaries) is reported as `untracked` instead of
+  passing as an ordinary edge; its code is never read. It needs an exception
+  with a reason.
+
 ## 1.2.0
 
 - The live view ships with the package: `node view/server.mjs [ROOT] [--port N]`

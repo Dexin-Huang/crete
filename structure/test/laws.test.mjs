@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fixture } from './fixtures.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const code = text => ({ 'packages/a/index.mjs': `import { spawnSync } from 'node:child_process'; ${text}` });
 
@@ -40,7 +42,7 @@ test('only relative targets depend on unresolved cwd', t => {
 });
 
 for (const program of ['node', 'bun', 'deno', 'python3', 'sh', 'bash']) test(`${program} declares both interpreter and static script`, t => {
-  const { result } = fixture(t, code(`spawnSync('${program}', [${['bun', 'deno'].includes(program) ? "'run', " : ''}'../b/run', argument], { env });`));
+  const { result } = fixture(t, { ...code(`spawnSync('${program}', [${['bun', 'deno'].includes(program) ? "'run', " : ''}'../b/run', argument], { env });`), 'packages/b/run': '' });
   assert.deepEqual(result.edges.map(({ kind, target }) => [kind, target]), [['external-program', program], ['launch', 'b']]);
 });
 for (const args of ["['-c', 'echo hello']", "['--eval=1']", "['--print=1']", "[script]", "['--require', preload, '../b/run']"]) test(`interpreter uncertainty remains visible: ${args}`, t => {
@@ -49,14 +51,14 @@ for (const args of ["['-c', 'echo hello']", "['--eval=1']", "['--print=1']", "[s
   assert.ok(result.edges.some(edge => edge.kind === 'computed'));
 });
 test('static interpreter preloads and scripts are independent resolved edges', t => {
-  const { result } = fixture(t, code(`spawnSync('node', ['--import', 'tsx', '--require', '../b/preload.cjs', '../b/run', arg]);`));
+  const { result } = fixture(t, { ...code(`spawnSync('node', ['--import', 'tsx', '--require', '../b/preload.cjs', '../b/run', arg]);`), 'packages/b/preload.cjs': '', 'packages/b/run': '' });
   assert.deepEqual(result.edges.map(({ kind, target, detail }) => [kind, target, detail]), [
     ['external-program', 'node', ''], ['external', 'tsx', ''], ['launch', 'b', 'packages/b/preload.cjs'], ['launch', 'b', 'packages/b/run'],
   ]);
 });
 
 test('dynamic permissions retain computed inventory with their reason and do not allow resolved edges', t => {
-  const { result } = fixture(t, code(`spawnSync(program); spawnSync('../b/run'); spawnSync('/outside/run');`), table => {
+  const { result } = fixture(t, { ...code(`spawnSync(program); spawnSync('../b/run'); spawnSync('/outside/run');`), 'packages/b/run': '' }, table => {
     table.pieces.a.dynamic = { runtime: 'Selects a program from user configuration.' };
   });
   assert.deepEqual(result.problems, [
@@ -122,17 +124,17 @@ test('runtime program permissions do not grant test permissions', t => {
   assert.deepEqual(result.problems, ['packages/a/test/run.mjs (test): external-program -> git']);
 });
 test('resolved cwd anchors relative scripts, absolute scripts ignore unknown cwd', t => {
-  const { result } = fixture(t, code(`
+  const { result } = fixture(t, { ...code(`
     spawnSync('node', ['run.mjs'], { cwd: new URL('../b/', import.meta.url) });
     spawnSync('node', [new URL('../b/absolute.mjs', import.meta.url)], { cwd });
-  `));
+  `), 'packages/b/run.mjs': '', 'packages/b/absolute.mjs': '' });
   assert.deepEqual(result.problems, [
     'packages/a/index.mjs (runtime): launch -> b [packages/b/run.mjs]',
     'packages/a/index.mjs (runtime): launch -> b [packages/b/absolute.mjs]',
   ]);
 });
 test('computed preloads do not hide a resolved forbidden script', t => {
-  const { result } = fixture(t, code("spawnSync('node', ['--import', preload, '../b/run']);"), table => {
+  const { result } = fixture(t, { ...code("spawnSync('node', ['--import', preload, '../b/run']);"), 'packages/b/run': '' }, table => {
     table.pieces.a.dynamic = { runtime: 'Configured preload.' };
   });
   assert.deepEqual(result.problems, ['packages/a/index.mjs (runtime): launch -> b [packages/b/run]']);
@@ -175,7 +177,7 @@ test('runtime drawing style resets test dashes when phases collapse together', a
 });
 
 for (const flags of ["'-W', 'ignore'", "'-X', 'dev'", "'--check-hash-based-pycs', 'always'", "'-Wignore'", "'-Xdev'"]) test(`Python option operands are not scripts: ${flags}`, t => {
-  const { result } = fixture(t, code(`spawnSync('python3', [${flags}, '../b/script.py']);`));
+  const { result } = fixture(t, { ...code(`spawnSync('python3', [${flags}, '../b/script.py']);`), 'packages/b/script.py': '' });
   assert.deepEqual(result.edges.map(({ kind, target, detail }) => [kind, target, detail]), [
     ['external-program', 'python3', ''], ['launch', 'b', 'packages/b/script.py'],
   ]);
@@ -187,4 +189,31 @@ test('unknown interpreter option shapes stay computed', t => {
 test('a bare executable beginning file: is still a PATH program', t => {
   const { result } = fixture(t, code("spawnSync('file:tool', args, {});"));
   assert.deepEqual(result.problems, ['packages/a/index.mjs (runtime): external-program -> file:tool']);
+});
+
+const generated = (table, dir) => {
+  mkdirSync(join(dir, 'packages/a/generated'), { recursive: true });
+  writeFileSync(join(dir, 'packages/a/generated/out.mjs'), "import '../../b/index.mjs';");
+  writeFileSync(join(dir, '.gitignore'), 'packages/a/generated/\n');
+};
+test('an import of an untracked file is reported: its code is never read', t => {
+  const { result } = fixture(t, { 'packages/a/index.mjs': "import './generated/out.mjs';" }, generated);
+  assert.deepEqual(result.problems, ['packages/a/index.mjs (runtime): untracked -> packages/a/generated/out.mjs [import]']);
+});
+test('an untracked import passes only by a reasoned exception', t => {
+  const { result } = fixture(t, { 'packages/a/index.mjs': "import './generated/out.mjs';" }, (table, dir) => {
+    generated(table, dir);
+    table.exceptions = [{ file: 'packages/a/index.mjs', phase: 'runtime', kind: 'untracked', target: 'packages/a/generated/out.mjs', detail: 'import', reason: 'Build output of the generator.' }];
+  });
+  assert.deepEqual(result.problems, []);
+});
+test('a launch of an untracked script is reported; tracked files and folders are not', t => {
+  const { result } = fixture(t, code("spawnSync('node', ['./generated/out.mjs']); spawnSync('node', ['./tool.mjs']); import('./lib/index.mjs');"), (table, dir) => {
+    generated(table, dir);
+    mkdirSync(join(dir, 'packages/a/lib'), { recursive: true });
+    writeFileSync(join(dir, 'packages/a/tool.mjs'), '');
+    writeFileSync(join(dir, 'packages/a/lib/index.mjs'), '');
+    table.pieces.a.external.programs = { runtime: ['node'], test: [] };
+  });
+  assert.deepEqual(result.problems, ['packages/a/index.mjs (runtime): untracked -> packages/a/generated/out.mjs [launch]']);
 });

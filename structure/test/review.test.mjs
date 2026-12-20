@@ -61,6 +61,7 @@ const launchCode = source => ({ 'packages/a/index.mjs': `import { spawnSync, exe
 const signatures = result => result.edges.map(({ kind, target, detail }) => [kind, target, detail]);
 const program = name => ['external-program', name, ''];
 const script = name => ['launch', 'b', `packages/b/${name}`];
+const scripts = Object.fromEntries(['packages/a/local.mjs', 'packages/a/local.sh', 'packages/a/script.sh', 'packages/b/run', 'packages/b/run.sh', 'packages/b/evil.cjs', 'packages/b/evil.mjs', 'packages/b/evil.sh', 'packages/b/other.mjs'].map(file => [file, '']));
 for (const [source, target] of [
   ['import("./b/x.mjs").then(m => m.f())', 'b/x.mjs'],
   ['(await import("./b/x.mjs")).f()', 'b/x.mjs'],
@@ -111,7 +112,7 @@ for (const [source, expected] of [
   ["spawnSync('node', ['--test'])", [program('node'), 'computed']],
   ["spawnSync('git', ['status'], { shell: unknown })", ['computed', program('git')]],
 ]) test(`review launch law: ${source}`, t => {
-  const { result } = fixture(t, launchCode(source));
+  const { result } = fixture(t, { ...launchCode(source), ...scripts });
   assert.deepEqual(signatures(result), expected.map(edge => edge === 'computed' ? ['computed', source, ''] : edge));
 });
 
@@ -122,7 +123,7 @@ for (const text of ['node ../b/run; git status', 'node *.mjs', 'node $(pwd)', 'n
 
 test('dynamic inline evaluation retains the forbidden preload diagnostic', t => {
   const source = "spawnSync('node', ['-e', '1', '--require', '../b/evil.mjs'])";
-  const { result } = fixture(t, launchCode(source), table => { table.pieces.a.dynamic = { runtime: 'Evaluates configured code.' }; });
+  const { result } = fixture(t, { ...launchCode(source), ...scripts }, table => { table.pieces.a.dynamic = { runtime: 'Evaluates configured code.' }; });
   assert.deepEqual(result.problems, ['packages/a/index.mjs (runtime): launch -> b [packages/b/evil.mjs]']);
 });
 
@@ -151,7 +152,7 @@ for (const source of [
   "module['require']('../b/index.mjs');",
   "type T = import('./local.mjs').A<import('../b/index.mjs').B>;",
 ]) test(`review module loading: ${source}`, t => {
-  assert.deepEqual(signatures(fixture(t, { 'packages/a/index.ts': source }).result), [['import', 'b', 'packages/b/index.mjs']]);
+  assert.deepEqual(signatures(fixture(t, { 'packages/a/index.ts': source, ...scripts }).result), [['import', 'b', 'packages/b/index.mjs']]);
 });
 
 for (const assignment of ["[target] = ['../b/index.mjs'];", "({ path: target } = config);", "for (target of ['../b/index.mjs'])", "for (target in config)"]) test(`review reassignment: ${assignment}`, t => {
@@ -344,7 +345,7 @@ for (const options of ['opts', '{ ...opts }']) for (const [argv, expected] of [
 });
 
 test('an explicit shell before spread options retains its edge', t => {
-  const { result } = fixture(t, launchCode("spawnSync('git', ['status'], { shell: '../b/evil.sh', ...opts })"));
+  const { result } = fixture(t, { ...launchCode("spawnSync('git', ['status'], { shell: '../b/evil.sh', ...opts })"), ...scripts });
   assert.ok(result.edges.some(edge => edge.kind === 'launch' && edge.target === 'b' && edge.detail === 'packages/b/evil.sh'));
   assert.ok(result.edges.some(edge => edge.kind === 'computed'));
 });
@@ -453,7 +454,7 @@ for (const [source, target] of [
   ["fork('./local.mjs', [], { execPath: '../b/run' } as ForkOptions)", 'run'],
   ["spawnSync('git', { shell: '../b/evil.sh' } satisfies Options)", 'evil.sh'],
 ]) test(`Neon final2 wrapped launch options: ${source}`, t => {
-  const { result } = fixture(t, { 'packages/a/index.ts': `import { spawnSync, fork } from 'node:child_process'; ${source}` }, table => {
+  const { result } = fixture(t, { 'packages/a/index.ts': `import { spawnSync, fork } from 'node:child_process'; ${source}`, ...scripts }, table => {
     table.pieces.a.dynamic = { runtime: 'Configured launches.' };
   });
   assert.ok(signatures(result).some(edge => JSON.stringify(edge) === JSON.stringify(script(target))), JSON.stringify(result.edges));

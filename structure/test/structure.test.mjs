@@ -889,6 +889,6 @@ test('shared resolution accepts reader imports of external modules and launches 
 });
 
 test('unowned Node imports retain the original spelling in normalized detail', t => {
-  const { result } = fixture(t, { 'packages/a/index.mjs': "import '../../missing.mjs';" });
+  const { result } = fixture(t, { 'packages/a/index.mjs': "import '../../missing.mjs';", 'missing.mjs': '' });
   assert.deepEqual(result.edges, [{ file: 'packages/a/index.mjs', from: 'a', phase: 'runtime', kind: 'unowned-import', target: 'missing.mjs', detail: '../../missing.mjs' }]);
 });

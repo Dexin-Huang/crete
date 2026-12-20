@@ -18,7 +18,7 @@ test('v1.1: strings, globs and fixture paths never launch', t => {
 for (const operation of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
   test(`v1.1: child_process ${operation} aliases launch extensionless targets`, t => {
     const args = operation.startsWith('exec') && !operation.startsWith('execFile') ? `'../b/run'` : operation === 'fork' ? `'../b/run'` : `'node', ['../b/run']`;
-    const { result } = fixture(t, source(`import { ${operation} as run } from 'node:child_process'; run(${args});`));
+    const { result } = fixture(t, { ...source(`import { ${operation} as run } from 'node:child_process'; run(${args});`), 'packages/b/run': '' });
     assert.deepEqual(result.problems, [launch('b', 'packages/b/run')]);
   });
 }
@@ -28,7 +28,7 @@ for (const binding of [
   `const { spawn: run } = require('node:child_process');`,
   `const cp = require('child_process'); const run = cp['spawn'];`,
 ]) test(`v1.1: launch binding ${binding}`, t => {
-  const problems = fixture(t, source(`${binding} run('node', ['../b/run']);`)).result.problems;
+  const problems = fixture(t, { ...source(`${binding} run('node', ['../b/run']);`), 'packages/b/run': '' }).result.problems;
   if (binding === `const { spawn: run } = require('node:child_process');`) assert.deepEqual(problems, [launch('b', 'packages/b/run')]);
   else assert.ok(problems.some(problem => problem.includes('computed ->')));
 });
@@ -36,7 +36,7 @@ for (const binding of [
 test('v1.1: unresolved and unowned launches are findings', t => {
   assert.deepEqual(fixture(t, source(`import { spawn } from 'node:child_process'; spawn('node', [target]);`)).result.problems,
     ["packages/a/index.mjs (runtime): computed -> spawn('node', [target])"]);
-  assert.deepEqual(fixture(t, source(`import { fork } from 'node:child_process'; fork('../../lost');`)).result.problems,
+  assert.deepEqual(fixture(t, { ...source(`import { fork } from 'node:child_process'; fork('../../lost');`), lost: '' }).result.problems,
     ['packages/a/index.mjs (runtime): unowned-launch -> lost']);
 });
 
@@ -85,7 +85,7 @@ for (const file of ['packages/a/config.json', 'packages/a/my-package-lock.json',
 });
 
 test('v1.1: only the exact package-lock basename is excluded', t => {
-  const { result } = fixture(t, { 'packages/a/my-package-lock.json': '{"command":["node","../b/run"]}', 'packages/a/package-lock.json': '{broken' }, table => { table.launchFiles = ['packages/a/*.json']; });
+  const { result } = fixture(t, { 'packages/a/my-package-lock.json': '{"command":["node","../b/run"]}', 'packages/a/package-lock.json': '{broken', 'packages/b/run': '' }, table => { table.launchFiles = ['packages/a/*.json']; });
   assert.deepEqual(result.problems, ['packages/a/my-package-lock.json (runtime): launch -> b [packages/b/run]']);
 });
 
@@ -104,7 +104,7 @@ for (const section of ['dev-dependencies', 'build-dependencies']) test(`v1.1: Ru
 for (const section of ['[lib]', '[[bin]]', '[[test]]', '[[example]]', '[[bench]]', 'build']) test(`v1.1: Cargo target ${section} creates a dependency`, t => {
   const target = section === 'build' ? 'build="../b/entry.rs"' : `${section}\npath="../b/entry.rs"`;
   const phase = ['[[test]]', '[[example]]', '[[bench]]', 'build'].includes(section) ? 'test' : 'runtime';
-  const { result } = fixture(t, { 'packages/a/Cargo.toml': `[package]\nname="a"\nedition="2021"\n${target}` }, table => { table.pieces.a.readers.push('rust'); });
+  const { result } = fixture(t, { 'packages/a/Cargo.toml': `[package]\nname="a"\nedition="2021"\n${target}`, 'packages/b/entry.rs': '' }, table => { table.pieces.a.readers.push('rust'); table.pieces.b.readers.push('rust'); });
   assert.deepEqual(result.problems, [`packages/a/Cargo.toml (${phase}): import -> b [packages/b/entry.rs]`]);
 });
 test('v1.1: non-local Cargo target paths are unresolved', t => {
@@ -197,12 +197,12 @@ test('v1.1: mutable targets and shadowed path helpers cannot invent destinations
 });
 
 test('v1.1: path helper aliases resolve launch arguments', t => {
-  const { result } = fixture(t, source(`import { join as at } from 'node:path'; import { fork } from 'node:child_process'; fork(at('../b', 'run'));`));
+  const { result } = fixture(t, { ...source(`import { join as at } from 'node:path'; import { fork } from 'node:child_process'; fork(at('../b', 'run'));`), 'packages/b/run': '' });
   assert.deepEqual(result.problems, ['packages/a/index.mjs (runtime): launch -> b [packages/b/run]']);
 });
 
 test('v1.1: script names resolve in the declaring directory by default', t => {
-  const { result } = fixture(t, { ...source("import { spawn } from 'node:child_process'; spawn('node', ['run']);"), run: '' }, table => {
+  const { result } = fixture(t, { ...source("import { spawn } from 'node:child_process'; spawn('node', ['run']);"), run: '', 'packages/a/run': '' }, table => {
     table.pieces.root = { ...table.pieces.a, paths: ['**'] };
   });
   assert.deepEqual(result.problems, []);
@@ -259,7 +259,7 @@ test('v1.1: destructured require bindings are not global require', t => {
 test('v1.1: static Node preload flags add checked launch edges', t => {
   for (const args of ["['--import', '../b/loader.mjs', './safe.mjs']", "['--require=../b/loader.mjs', './safe.mjs']"]) {
     const call = `spawn('node', ${args})`;
-    assert.deepEqual(fixture(t, source(`import { spawn } from 'node:child_process'; ${call};`)).result.problems,
+    assert.deepEqual(fixture(t, { ...source(`import { spawn } from 'node:child_process'; ${call};`), 'packages/b/loader.mjs': '', 'packages/a/safe.mjs': '' }).result.problems,
       ['packages/a/index.mjs (runtime): launch -> b [packages/b/loader.mjs]']);
   }
 });
