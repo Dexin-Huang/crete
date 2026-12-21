@@ -1,0 +1,24 @@
+{
+  "name": "@crete/gate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The gate: fixed checks on the exact candidate and the only move of main, on a node:sqlite ledger",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./installed": "./src/installed.mjs",
+    "./cli": "./src/cli.mjs"
+  },
+  "bin": {
+    "gate": "./src/cli.mjs"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@crete/protocol": "0.1.0"
+  }
+}

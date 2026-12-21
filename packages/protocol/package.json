@@ -1,0 +1,16 @@
+{
+  "name": "@crete/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The shared gate messages and lifecycle contracts of docs/PROTOCOL.md",
+  "type": "module",
+  "exports": {
+    ".": "./src/gate.mjs"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}

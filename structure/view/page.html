@@ -1,23 +1,33 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Crete view</title>
+<!-- Drawn like the owner's whiteboard (the board server's Excalidraw boards): white, hand-drawn, plain boxes. -->
 <link rel="stylesheet" href="https://esm.sh/@excalidraw/excalidraw@0.18.0/dist/prod/index.css">
 <script type="importmap">{"imports":{"react":"https://esm.sh/react@19.0.0","react/jsx-runtime":"https://esm.sh/react@19.0.0/jsx-runtime","react-dom":"https://esm.sh/react-dom@19.0.0","react-dom/client":"https://esm.sh/react-dom@19.0.0/client"}}</script>
 <style>
-html, body, #canvas { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
-#bar { position: absolute; z-index: 10; top: 12px; left: 72px; right: 12px; pointer-events: none; display: flex; gap: 24px; align-items: baseline; flex-wrap: wrap; }
-#bar > * { pointer-events: auto; background: #fffc; padding: 4px 10px; border-radius: 8px; }
-#trail { font-size: 20px; }
-#trail a { color: #1971c2; text-decoration: none; cursor: pointer; }
-#legend { font-size: 13px; color: #495057; }
-#legend span { display: inline-block; width: 12px; height: 12px; border: 1px solid #343a40; border-radius: 3px; vertical-align: -1px; margin: 0 4px 0 10px; }
+html, body { margin: 0; height: 100%; font: 14px/1.45 system-ui, sans-serif; color: #1e1e1e; background: #fff; overflow: hidden; }
+#canvas { position: absolute; inset: 0 360px 0 0; }
+#top { position: absolute; z-index: 10; top: 14px; left: 70px; pointer-events: none; }
+#trail { font-size: 20px; pointer-events: auto; background: #fffd; padding: 2px 8px; border-radius: 6px; }
+#trail a { color: #1971c2; cursor: pointer; }
+#detail { position: absolute; top: 0; right: 0; bottom: 0; width: 360px; box-sizing: border-box; padding: 20px 22px; overflow: auto; border-left: 1px solid #e3e3e3; background: #fbfbfa; }
+#detail h2 { font-size: 22px; margin: 2px 0 8px; }
+#detail h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #868e96; margin: 18px 0 6px; }
+#detail small { color: #868e96; text-transform: uppercase; letter-spacing: .06em; font-size: 11px; }
+#detail p { margin: 6px 0; color: #495057; }
+#detail section { display: flex; flex-wrap: wrap; gap: 6px; }
+#detail button { font: 13px system-ui; padding: 4px 9px; border: 1px solid #ced4da; border-radius: 6px; background: #fff; cursor: pointer; }
+#detail button.on { border-color: #f08c00; color: #e8590c; }
+#detail code { display: block; font: 12.5px/1.6 ui-monospace, monospace; color: #495057; }
+#detail .key span { display: inline-block; width: 18px; height: 12px; border: 1.5px solid #1e1e1e; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }
 </style>
 </head>
 <body>
-<div id="bar"><div id="trail"></div><div id="legend"></div></div>
 <div id="canvas"></div>
+<div id="top"><span id="trail"></span></div>
+<aside id="detail"></aside>
 <script>window.EXCALIDRAW_ASSET_PATH = 'https://esm.sh/@excalidraw/excalidraw@0.18.0/dist/prod/';</script>
 <script type="module" src="/page.mjs"></script>
 </body>

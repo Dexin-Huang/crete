@@ -58,7 +58,7 @@ test('planted relative-import omission fails the real oracle and survives reduct
   const root = workspace({});
   try {
     mkdirSync(join(root, 'readers'));
-    for (const file of ['readers/node.mjs', 'globs.mjs']) copyFileSync(new URL('../' + file, import.meta.url), join(root, file));
+    for (const file of ['readers/node.mjs', 'readers/node-pins.mjs', 'readers/node-platform.json', 'globs.mjs']) copyFileSync(new URL('../' + file, import.meta.url), join(root, file));
     symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(root, 'node_modules'), 'dir');
     const patch = spawnSync('git', ['apply', '--recount', fileURLToPath(new URL('./planted-node.patch', import.meta.url))], { cwd: root, encoding: 'utf8' });
     assert.equal(patch.status, 0, patch.stderr);

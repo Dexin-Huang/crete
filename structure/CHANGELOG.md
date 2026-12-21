@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.3.0 (2026-12-21)
+
+The kit release: the gate, the workspace CLI (`crete-workspace`), the gate-facing protocol, the agent skill and the method documents are public beside the checker, adoptable from a clone of this repository alone.
+
+- Readers extract public Rust and TypeScript function and method pins. `scan`
+  returns `pins` with owning files and pieces, named input and output types, and
+  method owners. Unresolved signature types are listed on the pin as
+  `unresolved: [type text, ...]`, with no dependency edges or check findings.
+  Dependencies remain checked separately. Only resolved input types confirm wires.
+- Generic parameters and their projections resolve through their bounds or use
+  `generic` when unbounded. Rust `Self` and `Self::X` resolve through the owning type.
+- TypeScript platform declarations from `lib.*.d.ts` and a bundled inventory of
+  `@types/node` names resolve to markers such as `builtin:AbortSignal` and
+  `builtin:NodeJS.ProcessEnv`. Builtin markers have no piece owner.
+- `confirmedWires(table, result)` reports whether each declared wire has a
+  consumer pin taking a type from its producer or a contracts block.
+- Rust crate-root `//! does:` and entry-file JSDoc `@does` markers populate
+  `scan.does`. `check` reports a row when its marker disagrees with table `does`.
+
+- `structure draft [ROOT]` prints a first table read from the code (one station per
+  Rust crate or named npm package, every link the code makes as a permission); it
+  never writes `structure.json`. `structure draft --diff` lists what the code and an
+  existing table disagree on, using the same scan as `check`.
+- The whole map for agents: `GET /map` on the view, and an MCP server
+  (`node view/mcp.mjs [ROOT]`, or `--print TOOL` for one call) with `crete_map`,
+  `crete_page`, `crete_check` and `crete_diff`. Every station with its kind, data in
+  and out, uses, checks and last measured results.
+
 ## 1.2.1
 
 - An import or launch of a path inside the repository that git does not track

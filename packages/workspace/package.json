@@ -1,0 +1,20 @@
+{
+  "name": "@crete/workspace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Clone-based workspaces and owner-authorized landing through the gate",
+  "type": "module",
+  "bin": {
+    "crete-workspace": "./workspace.mjs"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "test": "node --test workspace.test.mjs"
+  },
+  "dependencies": {
+    "@crete/gate": "0.1.0",
+    "@crete/structure": "1.3.0"
+  }
+}

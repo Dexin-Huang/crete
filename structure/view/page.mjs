@@ -1,243 +1,381 @@
-// Browser side of the owner's view: lays out one page from the server's JSON with ELK and paints it, locked, in
-// Excalidraw. It decides nothing about state; every status comes from the server.
+// Browser side of the owner's view, drawn like his whiteboard: a white, hand-drawn Excalidraw page with plain boxes,
+// folders as frames listing the parts inside, and arrows in the direction data flows, named for the data. ELK places
+// the boxes; the page decides nothing about state, which comes from the server.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { Excalidraw, convertToExcalidrawElements, viewportCoordsToSceneCoords } from 'https://esm.sh/@excalidraw/excalidraw@0.18.0?external=react,react-dom';
 import ELK from 'https://esm.sh/elkjs@0.9.3/lib/elk.bundled.js';
 
-const FILL = { passed: '#b2f2bb', failed: '#ffc9c9', unmeasured: '#e9ecef', unwatched: 'transparent', outside: 'transparent' };
-const PAD = 12;
 const elk = new ELK();
-let api, data, placed, shape;
+const $ = id => document.getElementById(id);
+const detail = $('detail');
+let api, data, placed, layoutKey, traced, picked;
 
-const folderParam = () => new URLSearchParams(location.search).get('folder') ?? '.';
-function ago(at) {
-  const s = (Date.now() - at) / 1000;
+// Fill = measured checks, in Excalidraw's own palette. Ink is the whiteboard's.
+const INK = '#1e1e1e', GREY = '#868e96', TRACE = '#e8590c', PICK = '#1971c2', WORK = '#9c36b5', PLAN = '#0c8599', GONE = '#e03131';
+const FILL = { passed: '#b2f2bb', failed: '#ffc9c9', unmeasured: '#e9ecef', unwatched: '#ffffff', planned: '#ffffff', outside: 'transparent' };
+const KIND = {
+  module: 'folder', logic: 'pure logic', programs: 'runs programs', model: 'calls an AI model', screen: 'draws a screen',
+  service: 'serves the network', storage: 'database / storage', check: 'check', part: 'part', outside: 'outside this folder',
+};
+const FONT = 5, SIZE = 16, SMALL = 14, CHAR = 0.56, BOX = 230, ROW = 34, SHOWN = 8;
+const codeLabel = label => label === 'import' || label === 'launch';
+const unique = list => [...new Set(list)];
+const param = name => new URLSearchParams(location.search).get(name);
+const folderParam = () => param('folder') ?? '.';
+const textWidth = (text, size) => text.length * size * CHAR;
+const short = names => names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', ');
+
+function ago(time) {
+  const s = (Date.now() - time) / 1000;
   return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`;
 }
 
-function statusLine(box) {
-  if (box.outside) return 'outside this folder';
-  if (box.status === 'unwatched') return 'nothing checks this';
-  const measured = box.checks.filter(check => check.result);
-  const oldest = Math.min(...measured.map(check => check.at));
-  const prefix = box.checks.some(check => check.running) ? 'checking now · ' : '';
-  const old = measured.some(check => check.stale) ? ' · code changed since' : '';
-  if (box.status === 'failed') return prefix + measured.filter(check => check.result !== 'passed').map(check => `${check.name} ${check.result}`).join(', ') + ' · ' + ago(oldest) + old;
-  const waiting = box.checks.filter(check => !check.result && check.safe).length, never = box.checks.filter(check => !check.result && !check.safe).length;
-  return prefix + [
-    measured.length && `${measured.length} ${measured.length === 1 ? 'check' : 'checks'} passed · ${ago(oldest)}${old}`,
-    waiting && `${waiting} waiting`,
-    never && `${never} not run here: may cost or need setup`,
-  ].filter(Boolean).join(' · ');
+// One line per piece of work on a box: who (the workspace's branch) and, when the gate has it, what the gate did.
+function workLine(entry) {
+  if (entry.gate?.waiting) return `⏳ at the gate: ${entry.name}`;
+  if (entry.gate?.state === 'rejected') return `✗ gate refused: ${entry.name}`;
+  if (entry.gate?.state === 'stale') return `↻ main moved, land again: ${entry.name}`;
+  return `⚒ ${entry.name}`;
 }
-
-
-// A block is drawn as a chip block: a header (name, what it does, purity, measured state), then one row per pin,
-// inputs on the left edge and outputs on the right. Every wire runs from an output pin to an input pin.
-const PIN = 22, MONO = 0.6, CHIP = '#chip';
-const height = size => Math.round(size * 1.35);
-const width = (text, size) => text.length * size * MONO;
-const unique = list => [...new Set(list)];
-const codeLabel = label => label === 'import' || label === 'launch';
 
 function title(box) {
   const where = box.folder === '.' ? data.repo : box.folder;
-  return box.self ? box.pieces.join(', ') + " (this folder's own files)" : box.own ? box.pieces.join(', ') + ' (' + where + "'s own files)"
-    : box.outside ? where : box.folder.split('/').at(-1);
+  return box.self ? "this folder's own files" : box.own ? where + "'s own files" : box.outside ? where : box.folder.split('/').at(-1);
 }
 
-function purity(box) {
-  if (box.outside || !box.rust) return undefined;
-  if (box.stations > 1 && !box.own) return [box.pure + ' of ' + box.rust + ' Rust blocks pure', box.pure === box.rust ? '#2f9e44' : '#495057'];
-  return box.pure ? ['◆ pure: proven to touch nothing but its pins', '#2f9e44'] : ['◇ not marked pure: may touch files, clock or network', '#e67700'];
+function wrap(text, size, room) {
+  const lines = [];
+  for (const word of text.split(' ')) {
+    const last = lines.at(-1);
+    if (last !== undefined && textWidth(last + ' ' + word, size) <= room) lines[lines.length - 1] = last + ' ' + word;
+    else lines.push(word);
+  }
+  return lines.length > 3 ? [...lines.slice(0, 2), lines[2] + '…'] : lines;
 }
 
-function header(box) {
-  const open = box.open && !box.own ? box.stations + ' stations inside · double-click to open' : '';
-  const sense = purity(box);
-  return [
-    [title(box), 18, box.outside ? '#868e96' : '#212529'],
-    ...(box.does ? [[box.does, 13, '#212529']] : []),
-    ...(sense ? [[sense[0], 12, sense[1]]] : []),
-    [statusLine(box), 12, box.status === 'failed' ? '#c92a2a' : '#495057'],
-    ...(open ? [[open, 12, '#495057']] : []),
-    ...(box.unseen ? [['⚠ some code here the checker cannot read', 12, '#e67700']] : []),
-    ...(box.excused ? [['⚠ excused: delivers nothing yet', 12, '#e67700']] : []),
-  ];
+// What a box says: its name, then what it does. A folder of several parts is a frame listing them instead.
+function words(box) {
+  const mark = box.proposed ? ['(proposed)'] : box.removed ? ['(to be removed)'] : [];
+  if (box.outside || box.kind === 'module') return [title(box), ...mark].join('\n');
+  return [title(box), ...wrap(box.does ?? '(what it does: not written yet)', SMALL, BOX - 30), ...mark].join('\n');
 }
 
-// Pins are derived, never declared: a box's inputs are what reaches it on this page, its outputs what leaves it.
-function pins(box) {
-  const into = data.arrows.filter(arrow => arrow.to === box.folder).flatMap(arrow => arrow.labels.filter(label => !codeLabel(label)));
-  const out = data.arrows.filter(arrow => arrow.from === box.folder).flatMap(arrow => arrow.labels.filter(label => !codeLabel(label)));
-  return { ins: unique([...box.ins, ...into]).sort(), outs: unique([...box.outs, ...out]).sort() };
+function nodes() {
+  const out = [];
+  for (const box of data.boxes) {
+    if (box.kind === 'module') {
+      const rows = Math.min(box.blocks.length, SHOWN) + (box.blocks.length > SHOWN ? 1 : 0);
+      out.push({ id: box.folder, box, width: BOX, height: 48 + rows * ROW });
+    } else {
+      const lines = words(box).split('\n').length;
+      out.push({ id: box.folder, box, width: BOX, height: Math.max(56, 22 + lines * SMALL * 1.35) });
+    }
+  }
+  for (const box of data.boxes) {
+    for (const [side, names] of [['in', box.ins], ['out', box.outs]]) {
+      for (const name of names) {
+        const id = side + ':' + name;
+        if (!out.some(node => node.id === id)) out.push({ id, side, name, width: textWidth(name, SMALL) + 28, height: 34 });
+      }
+    }
+  }
+  return out;
 }
 
-// Status lines change as checks run, so each counts as at least 48 characters wide: the page is laid out again only
-// when a block's rows or its width (in steps of 40) change.
-function measure(box) {
-  const rows = header(box), { ins, outs } = pins(box);
-  const top = PAD + rows.reduce((sum, [, size]) => sum + height(size), 0) + 6;
-  const inner = Math.max(0, ...rows.map(([text, size], i) => width(i === 0 ? text : text.padEnd(48), size)));
-  const across = Math.max(0, ...ins.map(name => width(name, 12))) + Math.max(0, ...outs.map(name => width(name, 12))) + 48;
-  const w = Math.ceil(Math.max(200, inner + PAD * 2, across) / 40) * 40;
-  return { w, h: top + Math.max(ins.length, outs.length) * PIN + PAD / 2, top, ins, outs };
+// Wires: an outside input to each box reading it, each box to its deliverables, and one wire per pair of boxes
+// carrying named data. Code use without named data is listed in the panel, not drawn.
+function wires() {
+  const out = [];
+  for (const box of data.boxes) {
+    for (const name of box.ins) out.push({ from: 'in:' + name, to: box.folder, names: [name], port: true, proposed: box.proposed });
+    for (const name of box.outs) out.push({ from: box.folder, to: 'out:' + name, names: [name], port: true, proposed: box.proposed });
+  }
+  for (const { from, to, labels, confirmed, proposed = [] } of data.arrows) {
+    const names = labels.filter(label => !codeLabel(label));
+    if (names.length) out.push({ from, to, names, confirmed: names.every(name => confirmed.includes(name)), proposed: names.some(name => proposed.includes(name)) });
+  }
+  return out;
 }
 
 async function layOut() {
-  const sizes = new Map(data.boxes.map(box => [box.folder, measure(box)]));
-  const code = new Set(data.arrows.filter(arrow => arrow.labels.some(codeLabel)).flatMap(({ from, to }) => [from + '\n' + to, to + '\n' + from]));
-  const port = (box, side, name) => box + '|' + side + '|' + name;
-  const wires = [];
-  for (const { from, to, labels } of data.arrows) {
-    const named = labels.filter(label => !codeLabel(label));
-    for (const name of named) wires.push({ source: port(from, 'out', name), target: port(to, 'in', name), name, backed: code.has(from + '\n' + to) });
-    if (!named.length && !data.arrows.some(other => other.from === to && other.to === from && other.labels.some(label => !codeLabel(label)))) {
-      wires.push({ source: port(from, 'uses', ''), target: port(to, 'used', ''), code: true });
-    }
-  }
-  // The page's folder is the chip: its outer pins are the project inputs and deliverables crossing its edge.
-  const outer = { ins: unique(data.boxes.flatMap(box => box.ins)).sort(), outs: unique(data.boxes.flatMap(box => box.outs)).sort() };
-  for (const box of data.boxes) {
-    for (const name of box.ins) wires.push({ source: port(CHIP, 'in', name), target: port(box.folder, 'in', name), name, outer: true });
-    for (const name of box.outs) wires.push({ source: port(box.folder, 'out', name), target: port(CHIP, 'out', name), name, outer: true });
-  }
-  const chipPin = (side, name) => ({
-    id: port(CHIP, side, name), width: 0, height: 0, layoutOptions: { 'elk.port.side': side === 'in' ? 'WEST' : 'EAST' },
-    labels: [{ text: name, width: width(name, 12), height: 16 }],
-  });
-  const options = {
-    'elk.algorithm': 'layered', 'elk.direction': 'RIGHT', 'elk.edgeRouting': 'ORTHOGONAL', 'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
-    'elk.layered.spacing.nodeNodeBetweenLayers': '90', 'elk.spacing.nodeNode': '40', 'elk.spacing.edgeEdge': '8',
-    'elk.layered.spacing.edgeNodeBetweenLayers': '20', 'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
-  };
-  const block = box => {
-        const at = sizes.get(box.folder), row = i => at.top + i * PIN + PIN / 2;
-        return {
-          id: box.folder, width: at.w, height: at.h, layoutOptions: { 'elk.portConstraints': 'FIXED_POS' },
-          ports: [
-            ...at.ins.map((name, i) => ({ id: port(box.folder, 'in', name), x: 0, y: row(i), width: 0, height: 0 })),
-            ...at.outs.map((name, i) => ({ id: port(box.folder, 'out', name), x: at.w, y: row(i), width: 0, height: 0 })),
-            { id: port(box.folder, 'uses', ''), x: at.w / 2 + 12, y: at.h, width: 0, height: 0 },
-            { id: port(box.folder, 'used', ''), x: at.w / 2 - 12, y: 0, width: 0, height: 0 },
-          ],
-        };
-  };
+  const list = nodes(), edges = wires();
+  const key = JSON.stringify([data.folder, list.map(node => [node.id, node.width, node.height]), edges.map(edge => [edge.from, edge.to, edge.names])]);
+  if (key === layoutKey) { placed.nodes.forEach(node => { if (node.box) node.box = data.boxes.find(box => box.folder === node.id); }); return; }
+  layoutKey = key;
   const graph = await elk.layout({
-    id: 'page', layoutOptions: options,
-    children: [
-      {
-        id: CHIP, layoutOptions: { ...options, 'elk.portConstraints': 'FIXED_SIDE', 'elk.portLabels.placement': 'OUTSIDE', 'elk.padding': '[top=44,left=40,bottom=30,right=40]', 'elk.spacing.portPort': '26' },
-        ports: [...outer.ins.map(name => chipPin('in', name)), ...outer.outs.map(name => chipPin('out', name))],
-        children: data.boxes.filter(box => !box.outside).map(block),
-      },
-      ...data.boxes.filter(box => box.outside).map(block),
-    ],
-    edges: wires.map((wire, i) => ({ id: 'w' + i, sources: [wire.source], targets: [wire.target] })),
-  });
-  // ELK gives the blocks, pins and wires inside the chip relative to the chip, and its pin labels relative to the pin.
-  const chip = graph.children.find(node => node.id === CHIP);
-  const shift = point => ({ x: point.x + chip.x, y: point.y + chip.y });
-  const outside = new Set(data.boxes.filter(box => box.outside).map(box => box.folder));
-  const ownerOf = id => id.split('|')[0];
-  placed = {
-    boxes: new Map(data.boxes.map(box => {
-      const node = (box.outside ? graph.children : chip.children).find(child => child.id === box.folder);
-      return [box.folder, { ...sizes.get(box.folder), ...(box.outside ? { x: node.x, y: node.y } : shift(node)) }];
+    id: 'page',
+    layoutOptions: {
+      'elk.algorithm': 'layered', 'elk.direction': 'RIGHT', 'elk.edgeRouting': 'SPLINES',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '110', 'elk.spacing.nodeNode': '44', 'elk.spacing.edgeEdge': '14',
+      'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX', 'elk.edgeLabels.inline': 'true',
+    },
+    children: list.map(({ id, width, height, side }) => ({
+      id, width, height, ...(side && { layoutOptions: { 'elk.layered.layering.layerConstraint': side === 'in' ? 'FIRST' : 'LAST' } }),
     })),
-    chip,
-    pins: chip.ports.map(pin => ({ ...shift(pin), name: pin.labels[0].text, label: shift({ x: pin.x + pin.labels[0].x, y: pin.y + pin.labels[0].y }), inward: pin.id.includes('|in|') })),
-    wires: graph.edges.map((edge, i) => {
+    edges: edges.map((edge, i) => ({
+      id: 'e' + i, sources: [edge.from], targets: [edge.to],
+      labels: edge.port ? [] : [{ text: short(edge.names), width: textWidth(short(edge.names), 13) + 8, height: 18 }],
+    })),
+  });
+  placed = {
+    nodes: new Map(graph.children.map(child => [child.id, { ...list.find(node => node.id === child.id), x: child.x, y: child.y }])),
+    edges: graph.edges.map((edge, i) => {
       const { startPoint, bendPoints = [], endPoint } = edge.sections[0];
-      const inner = !outside.has(ownerOf(wires[i].source)) && !outside.has(ownerOf(wires[i].target));
-      return { ...wires[i], points: [startPoint, ...bendPoints, endPoint].map(point => inner ? shift(point) : point) };
+      return { ...edges[i], points: [startPoint, ...bendPoints, endPoint], label: edge.labels[0] };
     }),
   };
 }
 
-function elements() {
-  const out = [];
-  const text = (x, y, value, size, colour) => out.push({ type: 'text', x, y, text: value, fontSize: size, fontFamily: 3, strokeColor: colour });
-  for (const box of data.boxes) {
-    const at = placed.boxes.get(box.folder);
-    out.push({
-      type: 'rectangle', x: at.x, y: at.y, width: at.w, height: at.h, roughness: 0,
-      backgroundColor: FILL[box.status], fillStyle: box.checks.some(check => check.stale) ? 'hachure' : 'solid',
-      strokeColor: box.outside ? '#adb5bd' : '#343a40', strokeWidth: box.open && !box.own ? 3 : 1,
-      strokeStyle: box.outside ? 'dashed' : box.status === 'unwatched' ? 'dotted' : 'solid',
-    });
-    let y = at.y + PAD;
-    for (const [value, size, colour] of header(box)) { text(at.x + PAD, y, value, size, colour); y += height(size); }
-    at.ins.forEach((name, i) => text(at.x + 8, at.y + at.top + i * PIN + 3, name, 12, '#1971c2'));
-    at.outs.forEach((name, i) => text(at.x + at.w - 8 - width(name, 12), at.y + at.top + i * PIN + 3, name, 12, '#2f9e44'));
-  }
-  const { chip } = placed;
-  out.unshift({ type: 'rectangle', x: chip.x, y: chip.y, width: chip.width, height: chip.height, roughness: 0, strokeWidth: 4, strokeColor: '#212529', backgroundColor: '#f8f9fa', fillStyle: 'solid' });
-  text(chip.x + 14, chip.y + 10, data.folder === '.' ? data.repo : data.folder, 18, '#212529');
-  for (const pin of placed.pins) {
-    const colour = pin.inward ? '#1971c2' : '#2f9e44';
-    out.push({ type: 'rectangle', x: pin.x - 5, y: pin.y - 5, width: 10, height: 10, roughness: 0, strokeColor: colour, backgroundColor: colour, fillStyle: 'solid' });
-    text(pin.label.x, pin.label.y, pin.name, 12, colour);
-  }
-  for (const wire of placed.wires) {
-    const [first] = wire.points;
-    out.push({
-      type: 'arrow', x: first.x, y: first.y, points: wire.points.map(point => [point.x - first.x, point.y - first.y]), roughness: 0,
-      strokeColor: wire.code ? '#ced4da' : '#495057', strokeStyle: wire.code || wire.outer || wire.backed ? 'solid' : 'dashed',
-      strokeWidth: wire.code ? 1 : 1.5, endArrowhead: 'triangle', startArrowhead: null, roundness: null,
-    });
-  }
-  // Fixed seeds keep the strokes still when only colours change.
-  return convertToExcalidrawElements(out).map((element, i) => ({ ...element, seed: i + 1 }));
+// Focus: following a piece of data lights its wires; picking a box lights the box and every wire in or out of it.
+// Everything else goes faint.
+const focused = () => traced || picked;
+const lit = edge => traced ? edge.names.includes(traced) : edge.from === picked || edge.to === picked;
+
+function touched(id) {
+  return !focused() || id === picked && !traced || placed.edges.some(edge => lit(edge) && (edge.from === id || edge.to === id));
 }
 
-function bar() {
-  const trail = document.getElementById('trail');
-  trail.replaceChildren(...[...data.trail, data.folder].flatMap((folder, i, all) => {
+function elements() {
+  const out = [];
+  const label = (text, size, colour = INK) => ({ text, fontSize: size, fontFamily: FONT, strokeColor: colour });
+  for (const node of placed.nodes.values()) {
+    const opacity = touched(node.id) ? 100 : 30;
+    if (node.side) {
+      const colour = traced === node.name ? TRACE : node.side === 'in' ? '#1971c2' : '#2f9e44';
+      out.push({ type: 'rectangle', x: node.x, y: node.y, width: node.width, height: node.height, strokeColor: colour, roundness: { type: 3 }, opacity, label: label(node.name, SMALL, colour) });
+      continue;
+    }
+    const { box } = node;
+    const stroke = picked === box.folder ? PICK : box.proposed ? PLAN : box.removed ? GONE : box.outside ? '#adb5bd' : INK;
+    box.work.slice(0, 2).forEach((entry, i) => out.push({
+      type: 'text', x: node.x + 4, y: node.y - 20 - i * 18, text: workLine(entry) + (i === 1 && box.work.length > 2 ? ` +${box.work.length - 2}` : ''),
+      fontSize: 13, fontFamily: FONT, strokeColor: WORK, opacity,
+    }));
+    const frame = {
+      type: 'rectangle', x: node.x, y: node.y, width: node.width, height: node.height, opacity,
+      backgroundColor: FILL[box.status], fillStyle: 'solid', strokeColor: stroke, strokeWidth: picked === box.folder || box.proposed || box.removed ? 3 : 1.5,
+      strokeStyle: box.outside || box.proposed || box.removed || box.status === 'unwatched' ? 'dashed' : 'solid',
+    };
+    if (box.kind !== 'module') {
+      out.push({ ...frame, label: { ...label(words(box), SMALL, box.proposed ? PLAN : box.removed ? GONE : box.outside ? GREY : INK), textAlign: 'center', verticalAlign: 'middle' } });
+      continue;
+    }
+    out.push(frame);
+    out.push({ type: 'text', x: node.x + 12, y: node.y + 10, text: `${title(box)}  (${box.blocks.length} parts)${box.proposed ? '  proposed' : box.removed ? '  to be removed' : ''}`, fontSize: SIZE, fontFamily: FONT, opacity });
+    const rows = box.blocks.slice(0, SHOWN).concat(box.blocks.length > SHOWN ? [`+${box.blocks.length - SHOWN} more: double-click`] : []);
+    rows.forEach((name, i) => out.push({
+      type: 'rectangle', x: node.x + 14, y: node.y + 42 + i * ROW, width: node.width - 28, height: ROW - 8, opacity,
+      backgroundColor: '#ffffff', fillStyle: 'solid', strokeColor: INK, label: label(name, 13),
+    }));
+  }
+  const front = [];
+  for (const edge of placed.edges) {
+    const on = focused() && lit(edge);
+    const [first] = edge.points;
+    const arrow = {
+      type: 'arrow', x: first.x, y: first.y, points: edge.points.map(point => [point.x - first.x, point.y - first.y]),
+      strokeColor: on ? TRACE : edge.proposed ? PLAN : INK, strokeWidth: on || edge.proposed ? 3 : 1.5, strokeStyle: edge.port || edge.confirmed ? 'solid' : 'dashed',
+      opacity: focused() && !on ? 20 : 100, roundness: { type: 2 }, endArrowhead: 'arrow', startArrowhead: null,
+    };
+    const name = edge.label && { type: 'text', x: edge.label.x + 4, y: edge.label.y, text: edge.label.text, fontSize: 13, fontFamily: FONT, strokeColor: on ? TRACE : edge.proposed ? PLAN : '#495057', opacity: focused() && !on ? 25 : 100 };
+    (on ? front : out).push(arrow, ...(name ? [name] : []));
+  }
+  // Fixed seeds keep the hand-drawn strokes still when only colours change.
+  return convertToExcalidrawElements([...out, ...front]).map((element, i) => ({ ...element, seed: i + 1, versionNonce: i + 1 }));
+}
+
+function trail() {
+  const node = $('trail');
+  node.replaceChildren();
+  [...data.trail, data.folder].forEach((folder, i, all) => {
+    if (i) node.append(' › ');
     const name = folder === '.' ? data.repo : folder.split('/').at(-1);
-    const node = i === all.length - 1 ? Object.assign(document.createElement('b'), { textContent: name })
-      : Object.assign(document.createElement('a'), { textContent: name, onclick: () => go(folder) });
-    return i ? [document.createTextNode(' › '), node] : [node];
-  }));
-  const swatch = (fill, text, style = '') => `<span style="background:${fill};${style}"></span>${text}`;
-  document.getElementById('legend').innerHTML = [
-    swatch(FILL.passed, 'checks passed'), swatch(FILL.failed, 'a check failed'), swatch(FILL.unmeasured, 'not measured yet'),
-    swatch('#fff', 'nothing checks it', 'border-style:dotted'), swatch(`repeating-linear-gradient(45deg,${FILL.passed} 0 2px,#fff 2px 4px)`, 'hatched: code changed since'),
-    '&nbsp;&nbsp;wires: solid = code links them · dashed = table only · grey = code use',
-    data.everyone.length ? `&nbsp;&nbsp;every station here reads: ${data.everyone.join(', ')}` : '',
-  ].join('');
+    const item = document.createElement(i === all.length - 1 ? 'b' : 'a');
+    item.textContent = name;
+    if (i < all.length - 1) item.onclick = () => go(folder);
+    node.append(item);
+  });
+}
+
+function append(parent, tag, text = '') {
+  const item = document.createElement(tag);
+  item.textContent = text;
+  parent.append(item);
+  return item;
+}
+
+function buttons(names) {
+  const section = append(detail, 'section');
+  if (!names.length) append(section, 'p', 'none');
+  for (const name of names) {
+    const button = append(section, 'button', name);
+    if (name === traced) button.className = 'on';
+    button.onclick = () => { traced = name === traced ? null : name; paint(); };
+  }
+}
+
+function list(heading, items) {
+  if (!items.length) return;
+  append(detail, 'h3', heading);
+  for (const item of items) append(detail, 'code', item);
+}
+
+function checkLine(check) {
+  if (check.result) return `${check.name}: ${check.result} · ${ago(check.at)}${check.stale ? ' · code changed since' : ''}`;
+  if (!data.runsChecks) return `${check.name}: not measured (this view runs no checks; start it with --run-checks)`;
+  return `${check.name}: ${check.running ? 'checking now' : check.safe ? 'waiting' : 'not run here (may cost or need setup)'}`;
+}
+
+// One public function: what it takes and gives, by type, and any type the checker could not resolve.
+const typeName = type => type.replace(/^builtin:/, '').split('::').at(-1);
+function pinLine(pin) {
+  const line = `${pin.fn}(${pin.takes.map(typeName).join(', ')})${pin.gives.length ? ' → ' + pin.gives.map(typeName).join(', ') : ''}`;
+  return pin.unresolved?.length ? `${line}  ⚠ unresolved: ${pin.unresolved.join(', ')}` : line;
+}
+
+const MARK = { true: '✓', false: '○' };
+const itemLine = item => `${MARK[item.built]} ${item.kind === 'link' ? `${item.from} → ${item.to}: code links them` : item.kind === 'removal' ? `remove ${item.name}: ${item.built ? 'its files are gone' : `${item.files} files left`}` : `new part ${item.name}: ${item.built ? `${item.files} files` : 'no files yet'}`}`;
+
+// The proposal laid over the page: its hypothesis, each item built or not, the checks that decide if it worked.
+function plan() {
+  const { proposal } = data;
+  append(detail, 'small', 'proposal');
+  append(detail, 'h2', proposal.name);
+  append(detail, 'p', `Status: ${proposal.status}`);
+  if (proposal.why) append(detail, 'p', proposal.why);
+  append(detail, 'button', 'Hide this proposal').onclick = () => show(null);
+  append(detail, 'h3', 'Built so far (measured from the code)');
+  if (!proposal.items.length) append(detail, 'p', 'nothing to build');
+  for (const item of proposal.items) append(detail, 'p', itemLine(item));
+  append(detail, 'h3', 'Did it work? (its checks)');
+  if (!proposal.checks.length) append(detail, 'p', 'it names no check, so only "built" can be measured');
+  for (const check of proposal.checks) append(detail, 'p', `${check.name}: ${check.result}${check.at ? ' · ' + ago(check.at) : ''}`);
+  if (proposal.problems.length) { append(detail, 'h3', 'Where the code went another way'); for (const problem of proposal.problems) append(detail, 'code', problem); }
+  append(detail, 'p', 'Teal: what the proposal adds (dashed until the code links it). Red dashed: what it removes.');
+}
+
+function proposalsList() {
+  if (!data.proposals.length) return;
+  append(detail, 'h3', 'Proposals');
+  for (const { name, status } of data.proposals) append(append(detail, 'section'), 'button', `${name} · ${status}`).onclick = () => show(name);
+}
+
+// The side panel: how to read the page, or the picked box's measured details.
+function inspect() {
+  detail.replaceChildren();
+  const box = data.boxes.find(item => item.folder === picked);
+  if (!box && data.proposal) return plan();
+  if (!box) {
+    append(detail, 'small', 'read left to right');
+    append(detail, 'h2', data.folder === '.' ? data.repo : data.folder.split('/').at(-1));
+    append(detail, 'p', 'Each box is a folder of the code. Data comes in on the left (blue), flows along the arrows, and leaves on the right (green). Click a box to focus on it: its wires light up and everything else goes faint. Click an input, output or arrow label to follow that data. Click it again or on empty space to clear. Double-click a folder to open it.');
+    const key = append(detail, 'div');
+    key.className = 'key';
+    for (const [status, meaning] of [['passed', 'its checks passed'], ['failed', 'a check failed'], ['unmeasured', 'not measured yet'], ['unwatched', 'nothing checks it (dashed)']]) {
+      const line = append(key, 'p');
+      append(line, 'span').style.background = FILL[status];
+      line.append(meaning);
+    }
+    append(detail, 'p', 'Solid arrow: confirmed by the code, whose public functions take the data\'s type from where the arrow starts. Dashed: declared in the table, not confirmed by the code.');
+    append(detail, 'p', 'Purple above a box: work under way on it, measured from the workspaces. ⚒ someone is changing its files (named by their branch), ⏳ their change is at the gate, ✗ the gate refused it, ↻ main moved before it could land.');
+    if (data.everyone.length) { append(detail, 'h3', 'Every box here reads'); buttons(data.everyone); }
+    proposalsList();
+    return;
+  }
+  append(detail, 'small', KIND[box.kind]);
+  append(detail, 'h2', title(box));
+  if (box.does) append(detail, 'p', box.does);
+  else if (!box.outside && box.kind !== 'module') append(detail, 'p', 'What it does is not written yet.');
+  if (box.open) append(detail, 'button', 'Open this folder').onclick = () => go(box.folder);
+  const named = side => unique(placed.edges.filter(edge => edge[side] === box.folder).flatMap(edge => edge.names)).sort();
+  append(detail, 'h3', 'Takes in'); buttons(named('to'));
+  append(detail, 'h3', 'Gives out'); buttons(named('from'));
+  if (box.outside) return;
+  append(detail, 'h3', 'Checks');
+  if (!box.checks.length) append(detail, 'p', 'nothing checks this');
+  for (const check of box.checks) append(detail, 'p', checkLine(check));
+  if (box.work.length) append(detail, 'h3', 'Being worked on');
+  for (const entry of box.work) {
+    const gate = entry.gate ? ` · gate: ${entry.gate.state}${entry.gate.reason ? ` (${entry.gate.reason})` : ''}` : '';
+    append(detail, 'p', `${workLine(entry)} · ${entry.files.length} ${entry.files.length === 1 ? 'file' : 'files'} · changed ${ago(entry.at)}${gate}`);
+  }
+  if (box.kind === 'module') list('Parts inside', box.blocks);
+  if (box.rust) { append(detail, 'h3', 'Purity'); append(detail, 'p', `${box.pure} of ${box.rust} Rust ${box.rust === 1 ? 'block' : 'blocks'} proven pure`); }
+  if (box.pins.length) {
+    append(detail, 'h3', `Public functions (${box.pins.length}, read from the code)`);
+    for (const pin of box.pins.slice(0, 40)) append(detail, 'code', pinLine(pin));
+    if (box.pins.length > 40) append(detail, 'p', `+${box.pins.length - 40} more`);
+  }
+  const wires = side => data.arrows.filter(arrow => arrow[side] === box.folder).flatMap(arrow => arrow.labels.filter(label => !codeLabel(label)).map(label => `${label} ${side === 'to' ? 'from' : 'to'} ${arrow[side === 'to' ? 'from' : 'to'].split('/').at(-1)}: ${arrow.confirmed.includes(label) ? 'confirmed by the code' : 'declared only'}`));
+  list('Data links', [...wires('to'), ...wires('from')]);
+  list('Files', box.paths);
+  list('Uses (measured)', [...box.uses, ...box.programs.map(name => name + ' (program)')]);
+  list('Starts', box.launches);
+  list('Calls code in', data.arrows.filter(arrow => arrow.from === box.folder && arrow.labels.some(codeLabel)).map(arrow => arrow.to.split('/').at(-1)));
+  if (box.unseen) append(detail, 'p', '⚠ Some code here the checker cannot read.');
+  if (box.excused) append(detail, 'p', '⚠ Excused: delivers nothing yet.');
+}
+
+function paint() {
+  api.updateScene({ elements: elements() });
+  inspect();
 }
 
 async function load(fit) {
-  const response = await fetch(`/page?folder=${encodeURIComponent(folderParam())}`);
-  const next = await response.json();
-  if (next.error) { document.getElementById('trail').textContent = next.error; return; }
+  const proposal = param('proposal');
+  const next = await (await fetch(`/page?folder=${encodeURIComponent(folderParam())}${proposal ? '&proposal=' + encodeURIComponent(proposal) : ''}`)).json();
+  if (next.error) { $('trail').textContent = next.error; return; }
   data = next;
-  const nextShape = JSON.stringify([data.folder, data.boxes.map(box => [box.folder, measure(box)]), data.arrows]);
-  if (nextShape !== shape) { shape = nextShape; await layOut(); }
-  bar();
-  api.updateScene({ elements: elements() });
+  if (picked && !data.boxes.some(box => box.folder === picked)) picked = null;
+  await layOut();
+  trail();
+  paint();
   if (fit) api.scrollToContent(undefined, { fitToContent: true, animate: false });
 }
 
+function address(folder, proposal) {
+  const query = new URLSearchParams({ ...(folder !== '.' && { folder }), ...(proposal && { proposal }) }).toString();
+  return query ? '/?' + query : '/';
+}
+
 function go(folder) {
-  history.pushState(null, '', folder === '.' ? '/' : `/?folder=${encodeURIComponent(folder)}`);
+  traced = picked = null;
+  history.pushState(null, '', address(folder, param('proposal')));
   load(true);
 }
 
+function show(proposal) {
+  traced = picked = null;
+  history.pushState(null, '', address(folderParam(), proposal));
+  load(true);
+}
+
+const within = (point, x, y, width, height) => point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height;
+const nodeAt = point => [...placed.nodes.values()].find(node => within(point, node.x, node.y, node.width, node.height));
+
+// A click on an input, output or arrow label follows that data; on a box picks it; on empty space clears both.
+function click(event) {
+  if (event.target.tagName !== 'CANVAS') return; // Excalidraw's own buttons sit in the same container
+  const point = viewportCoordsToSceneCoords(event, api.getAppState());
+  const node = nodeAt(point);
+  const edge = placed.edges.find(item => item.label && within(point, item.label.x, item.label.y, item.label.width, item.label.height));
+  if (node?.side) traced = node.name === traced ? null : node.name;
+  else if (edge) traced = edge.names[0] === traced ? null : edge.names[0];
+  else if (node) { picked = node.id === picked ? null : node.id; traced = null; }
+  else traced = picked = null;
+  paint();
+}
+
 function open(event) {
-  const scene = viewportCoordsToSceneCoords(event, api.getAppState());
-  const box = data.boxes.find(box => {
-    const at = placed.boxes.get(box.folder);
-    return scene.x >= at.x && scene.x <= at.x + at.w && scene.y >= at.y && scene.y <= at.y + at.h;
-  });
+  const box = nodeAt(viewportCoordsToSceneCoords(event, api.getAppState()))?.box;
   if (box && !box.self && (box.open || box.outside)) go(box.folder);
 }
 
-const canvas = document.getElementById('canvas');
+const canvas = $('canvas');
+canvas.addEventListener('click', click);
 canvas.addEventListener('dblclick', open);
-addEventListener('popstate', () => load(true));
+addEventListener('popstate', () => { traced = picked = null; load(true); });
 createRoot(canvas).render(React.createElement(Excalidraw, {
   viewModeEnabled: true,
   UIOptions: { canvasActions: { changeViewBackgroundColor: false, clearCanvas: false, export: false, loadScene: false, saveToActiveFile: false, toggleTheme: false, saveAsImage: false } },

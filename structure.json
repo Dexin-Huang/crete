@@ -4,7 +4,8 @@
     "structure",
     "structure/readers",
     "structure/test",
-    "structure/mirror"
+    "structure/mirror",
+    "packages/*"
   ],
   "testPaths": [
     "**/test/**",
@@ -13,7 +14,9 @@
   ],
   "contractRoots": [
     "structure/README.md",
-    "structure/view/README.md"
+    "structure/view/README.md",
+    "docs/PROTOCOL.md",
+    "packages/protocol/**"
   ],
   "artifacts": {
     "structure-table": {
@@ -40,16 +43,46 @@
     "owner-view": {
       "meaning": "The owner's live view: one page per folder, drawn from the table and scanned code, coloured by measured check results.",
       "contract": "structure/view/README.md"
+    },
+    "proposal": {
+      "meaning": "A Proposal offering a sealed candidate commit against a base and rulebook version.",
+      "contract": "packages/protocol/src/gate-messages.mjs"
+    },
+    "decision": {
+      "meaning": "The gate Decision with final proposal state, check results, and landed main commit.",
+      "contract": "packages/protocol/src/gate-messages.mjs"
+    },
+    "validation-result": {
+      "meaning": "A protocol validator result: either ok with the checked value or an error.",
+      "contract": "packages/protocol/src/gate-messages.mjs"
+    },
+    "merged-change": {
+      "meaning": "The candidate commit installed on refs/heads/main by the gate.",
+      "contract": "docs/PROTOCOL.md"
+    },
+    "check-process-result": {
+      "meaning": "Exit status and captured output of an outside check command run by the gate.",
+      "contract": "docs/PROTOCOL.md"
+    },
+    "verification-verdict": {
+      "meaning": "The exit status and diagnostic output of a repository check or verification run.",
+      "contract": "docs/PROTOCOL.md",
+      "kind": "verdict"
     }
   },
   "inputs": [
     "structure-table",
-    "source-tree"
+    "source-tree",
+    "proposal",
+    "check-process-result",
+    "verification-verdict"
   ],
   "deliverables": [
     "structure-findings",
     "structure-diagram",
-    "owner-view"
+    "owner-view",
+    "merged-change",
+    "decision"
   ],
   "pieces": {
     "structure": {
@@ -124,7 +157,8 @@
       "produces": [],
       "guards": [
         "structure",
-        "structure-readers"
+        "structure-readers",
+        "workspace"
       ],
       "command": "npm test && node structure/cli.mjs check .",
       "readers": [
@@ -291,7 +325,11 @@
               "structure/draw.mjs",
               "structure/schema.mjs",
               "structure/folders.mjs",
-              "structure/scan.mjs"
+              "structure/scan.mjs",
+              "structure/draft.mjs",
+              "structure/globs.mjs",
+              "structure/flows.mjs",
+              "structure/proposal.mjs"
             ]
           }
         ],
@@ -318,6 +356,255 @@
       ],
       "dynamic": {
         "runtime": "Runs the check commands the governed table marks safe."
+      }
+    },
+    "protocol": {
+      "does": "validates gate messages against the shared contract",
+      "paths": [
+        "packages/protocol/**"
+      ],
+      "imports": {
+        "runtime": [],
+        "test": []
+      },
+      "launches": [],
+      "external": {
+        "runtime": [],
+        "test": []
+      },
+      "node": {
+        "names": [
+          "@crete/protocol"
+        ],
+        "manifest": {
+          "paths": [
+            "packages/protocol/package.json"
+          ],
+          "fields": {
+            "dependencies": "empty",
+            "optionalDependencies": "empty",
+            "peerDependencies": "empty",
+            "bundleDependencies": "empty",
+            "bundledDependencies": "empty"
+          }
+        },
+        "noNestedModules": true,
+        "exactPackageImports": true,
+        "noCrossPieceRelativeImports": true,
+        "lexicalLoads": true
+      },
+      "kind": "runtime",
+      "consumes": [
+        "proposal",
+        "decision"
+      ],
+      "produces": [
+        "validation-result"
+      ],
+      "readers": [
+        "node"
+      ]
+    },
+    "protocol-test": {
+      "does": "tests protocol",
+      "paths": [
+        "packages/protocol/test/**"
+      ],
+      "kind": "check",
+      "testOnly": true,
+      "consumes": [
+        "source-tree"
+      ],
+      "produces": [],
+      "guards": [
+        "protocol"
+      ],
+      "command": "npm test -w packages/protocol",
+      "imports": {
+        "runtime": [],
+        "test": [
+          "protocol"
+        ]
+      },
+      "launches": [],
+      "external": {
+        "runtime": [],
+        "test": [],
+        "programs": {
+          "runtime": [],
+          "test": []
+        }
+      },
+      "readers": [
+        "node"
+      ]
+    },
+    "gate": {
+      "does": "runs the fixed checks on a proposal and lands it on main only if all pass",
+      "paths": [
+        "packages/gate/**"
+      ],
+      "imports": {
+        "runtime": [
+          "protocol"
+        ],
+        "test": [
+          "protocol"
+        ]
+      },
+      "launches": [],
+      "external": {
+        "runtime": [],
+        "test": [],
+        "programs": {
+          "runtime": [
+            "git",
+            "ps",
+            "sh"
+          ],
+          "test": [
+            "git",
+            "node",
+            "pgrep"
+          ]
+        }
+      },
+      "node": {
+        "names": [
+          "@crete/gate"
+        ],
+        "manifest": {
+          "paths": [
+            "packages/gate/package.json"
+          ],
+          "fields": {
+            "dependencies": [
+              "@crete/protocol"
+            ],
+            "optionalDependencies": "absent",
+            "peerDependencies": "absent",
+            "bundleDependencies": "absent",
+            "bundledDependencies": "absent",
+            "devDependencies": "absent"
+          }
+        },
+        "noNestedModules": true,
+        "exactPackageImports": true,
+        "noCrossPieceRelativeImports": true,
+        "lexicalLoads": true
+      },
+      "kind": "runtime",
+      "consumes": [
+        "proposal",
+        "validation-result",
+        "check-process-result",
+        "verification-verdict"
+      ],
+      "produces": [
+        "decision",
+        "merged-change"
+      ],
+      "readers": [
+        "node"
+      ],
+      "dynamic": {
+        "runtime": "Executes repository check commands with an inline process-supervision wrapper."
+      }
+    },
+    "gate-test": {
+      "does": "tests gate",
+      "paths": [
+        "packages/gate/test/**"
+      ],
+      "kind": "check",
+      "testOnly": true,
+      "consumes": [
+        "source-tree"
+      ],
+      "produces": [],
+      "guards": [
+        "gate"
+      ],
+      "command": "npm test -w packages/gate",
+      "imports": {
+        "runtime": [],
+        "test": [
+          "gate",
+          "protocol"
+        ]
+      },
+      "launches": [
+        "gate"
+      ],
+      "external": {
+        "runtime": [],
+        "test": [],
+        "programs": {
+          "runtime": [],
+          "test": [
+            "git",
+            "node",
+            "pgrep"
+          ]
+        }
+      },
+      "readers": [
+        "node"
+      ],
+      "dynamic": {
+        "test": "Runs configured container tools and generated database lock-holder programs."
+      }
+    },
+    "workspace": {
+      "does": "creates job clones and lands or preserves their committed work",
+      "paths": [
+        "packages/workspace/**"
+      ],
+      "kind": "runtime",
+      "consumes": [
+        "source-tree",
+        "decision"
+      ],
+      "produces": [
+        "merged-change"
+      ],
+      "imports": {
+        "runtime": [
+          "gate",
+          "structure"
+        ],
+        "test": []
+      },
+      "launches": [
+        "gate",
+        "structure-view"
+      ],
+      "external": {
+        "runtime": [],
+        "test": [],
+        "programs": {
+          "runtime": [
+            "git",
+            "security"
+          ],
+          "test": [
+            "git",
+            "node",
+            "sh"
+          ]
+        }
+      },
+      "node": {
+        "names": [
+          "@crete/workspace"
+        ]
+      },
+      "readers": [
+        "node"
+      ],
+      "dynamic": {
+        "runtime": "Runs owner-selected gate commands and resolves the installed gate CLI for audit output.",
+        "test": "Executes the generated owner export line in a shell to verify quoting and key retrieval with test-only credentials."
       }
     }
   },

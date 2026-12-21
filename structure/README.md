@@ -5,8 +5,8 @@ It reports ownership, dependency, artifact-flow, liveness, and coverage findings
 and draws the same graph as Mermaid. It parses source without executing project
 code or the check commands in the table.
 
-Package version 1.2.1. Schema version 1. Requires Node >=22.19 and Git. MIT license.
-See [changes in 1.2.1](CHANGELOG.md).
+Package version 1.3.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
+See [changes in 1.3.0](CHANGELOG.md).
 
 ## Install and run
 
@@ -21,7 +21,7 @@ npm pack ./structure --pack-destination /tmp
 In the consuming project:
 
 ```sh
-npm install --save-dev --save-exact /tmp/crete-structure-1.2.1.tgz
+npm install --save-dev --save-exact /tmp/crete-structure-1.3.0.tgz
 npx --no-install structure check
 ```
 
@@ -33,20 +33,25 @@ structure check [ROOT]
 structure scan --json [ROOT]
 structure inventory [ROOT]
 structure draw [ROOT] [--level N] [--focus FOLDER] [--depth N] [--check FILE]
+structure draft [ROOT] [--diff]
+structure apply-proposal PROPOSAL [--root ROOT]
 structure selftest [--json]
 ```
 
-Commands except `selftest` default to the current directory. They accept either
+Commands except `selftest` and `apply-proposal` default to the current directory. They accept either
 one positional root or `--root ROOT`, and optional `--table FILE`. The table defaults
 to ROOT/structure.json. An explicit table path resolves from the caller directory
 and does not change the governed root. Extra arguments and unknown flags fail.
 `inventory` always emits JSON and does not accept `--json`.
+`apply-proposal` requires the proposal path, defaults its root to the current
+directory, and accepts `--root ROOT`. It always writes ROOT/structure.json and
+does not accept `--table`.
 
 `check`, `scan`, and `inventory` exit 0 when clean and 1 for findings. Invalid
 arguments or input that prevents the command from running exit 2. A malformed
 claimed source file is a finding. `check` prints findings or a positive checked
 file count, followed by the outside-coverage count. The other two print the
-inventory.
+inventory. "Tracked files outside dependency coverage" are tracked files whose imports and launches no enabled language reader checks; `inventory` lists their paths.
 
 `draw` prints a Mermaid flowchart. Its default folder level is 1. A focused view
 uses `--depth` relative to the focus, defaulting to 1; depth 0 collapses the view.
@@ -55,6 +60,19 @@ ordered pair of `<!-- factory:begin -->` and `<!-- factory:end -->` markers with
 the fresh drawing. The file is relative to the governed root. Drift or invalid
 schema exits 1. Drawing can succeed despite dependency or flow findings; it does
 not replace `check`.
+
+`draft` prints a first table read from the code; it never writes `structure.json`,
+because adopting a table is the owner's act. Every folder whose `Cargo.toml` has a
+`[package]` or whose `package.json` has a `name` becomes a station; the root holds
+everything else with `paths: ["**"]`. This root part provides initial ownership for metadata and shared files. It is meant to be narrowed by splitting meaningful folders into their own parts and reducing the root part's responsibilities and permissions; more specific parts own their files. One scan of that permission-free table lists every link the code
+makes, and each becomes a permission: imports, launches, libraries and programs per
+phase. A computed import or launch becomes a `dynamic` reason the owner must rewrite.
+Artifacts, inputs and deliverables stay empty, so `check` on a draft reports every
+station as dead until the owner names the data that flows; nothing else should be
+reported. `draft --diff` compares the code with an existing table using the same
+scan as `check`: links the table refuses (check's own findings), permissions no
+readable code uses, and packages with no station of their own. It exits 1 when it
+finds any.
 
 `selftest` creates indexed fixtures below `TMPDIR` and removes its own temporary
 directories. It checks each planted violation against its intended diagnostic.
@@ -76,6 +94,16 @@ least one tracked file. Ownership does not depend on an extension allowlist.
 A supported file whose owner does not assign a matching reader fails coverage.
 Files no registered reader claims appear in `outsideCoverage`; their dependencies
 and ownership are not checked. Unsupported languages still need their own checks.
+
+### Apply a proposal
+
+Run `structure apply-proposal proposals/name.json` from the project root, or add
+`--root ROOT`. The command applies the proposal's `table` JSON merge patch:
+objects merge, arrays replace, and `null` deletes. It validates the resulting
+table and scans the tracked code before writing `structure.json`. Stage new
+files first so the scan sees them. Findings exit 1 and leave the table unchanged;
+invalid arguments or unreadable input exit 2. Commit the patch with its code and
+ask the owner to land the branch with `--owner`.
 
 ## Table reference
 
@@ -171,6 +199,8 @@ needs a consumer or a deliverable. Every input needs a consumer, and every
 deliverable needs a producer.
 
 A runtime station must have a path from an input and a path to a deliverable.
+This includes the draft root owning `**`. Give repository configuration its real
+flow to the packages it configures; a guard alone does not make the root live.
 This is graph reachability, not execution scheduling. Check kinds do not provide
 runtime reachability. A check is live when it guards at least one live runtime
 station. Guards cannot target missing, check-kind, or `testOnly` pieces.
@@ -369,6 +399,92 @@ or support Edition 2015 resolution. A missing edition, including a missing
 inherited workspace edition, defaults to 2015. Uncertain supported forms are findings. Cargo
 and project-specific Rust checks remain necessary.
 
+### Public pins and `does` markers
+
+`scan` returns `pins` beside `edges`. A pin describes one public function signature:
+
+```json
+{
+	"file": "dispatch/src/lib.rs",
+	"from": "dispatch",
+	"fn": "Queue::land",
+	"owner": "Queue",
+	"takes": ["contracts::LandOrder"],
+	"gives": ["contracts::JobTicket"]
+}
+```
+
+`file` is the tracked source path. `from` is its owning piece, as for edges.
+`fn` includes the public module path or class/type and method name. Methods also
+have `owner`, the type name. `takes` and `gives` are deduplicated arrays of named
+types, not parameter names. Primitive types and unit returns add no named type.
+Unresolved type text is listed in the pin's optional `unresolved: [type text, ...]`
+array, deduplicated across inputs and outputs. It produces no dependency edge or
+check finding. Dependencies are read separately and still fail when unresolved.
+Only resolved input types can confirm a wire.
+
+Rust pins include free `pub fn` declarations reachable through public modules or
+`pub use`, inherent public methods on publicly reachable types, and methods in
+impls of a local trait or a foreign trait for a local public type. A local trait
+impl counts even when its receiver is foreign or generic. A foreign trait impl
+for a foreign type does not count. `self` parameters do not contribute inputs.
+Re-exported free functions retain their declaration file and use the exported
+name. Types use `crate::module::Type`, with Cargo dependency aliases resolved to
+the defining crate. References and standard `Box`, `Vec`, `Option`, and `Result`
+wrappers expose their contents. Other generics retain their named type and named
+arguments. Function and impl type parameters, including projections such as
+`S::Error`, resolve through their inline and `where` bounds. Unbounded parameters
+use `generic`. `Self` and `Self::X` resolve to the owning type's crate. A generic
+receiver can also supply explicit associated-type definitions. Unresolvable names
+within bounds remain listed in `unresolved`. Macro expansion and
+conditional compilation remain outside the reader's model.
+
+TypeScript pins cover functions exported from tracked `.ts`, `.tsx`, `.mts`, and
+`.cts` modules, including declaration files, function-valued exports, overloads,
+and re-exports. Exported classes contribute public methods, including static
+methods. Private and protected methods are excluded. The TypeScript checker
+resolves imports and re-exports against tracked source texts. Named types use
+`piece::Type`, where the piece owns the declaring file. Explicit `this` parameters
+are excluded. Arrays, promises, unions, and generic arguments expose their named
+types. Types declared in TypeScript's `lib.*.d.ts` or listed in the reader's Node type inventory
+use `builtin:` followed by the declaration's qualified name, such as
+`builtin:AbortSignal`, `builtin:NodeJS.ProcessEnv`, `builtin:Promise`, or `builtin:Map`.
+These markers have no piece owner, like Rust's `std::` types, and cannot confirm a
+wire. A project declaration that shadows a platform name retains its project owner.
+Type parameters resolve through their bounds or use `generic` when unbounded.
+JavaScript functions do not contribute pins.
+
+The checker loads the standard libraries shipped with its TypeScript dependency
+and recognizes Node type names from a bundled inventory generated from `@types/node`
+26.6.6. It does not load installed declaration packages or project compiler configuration. Types unavailable in those libraries
+or tracked sources are listed in the pin's `unresolved` array. No reader runs project code.
+
+`scan.typeOwners` maps each resolved type name to an array of defining piece IDs.
+External Rust types can appear in a pin without a local type owner.
+The `generic` marker has no type owner and cannot confirm a wire.
+`confirmedWires(table, result)`, exported from the package and `/flows`, returns
+one `{ from, to, artifact, confirmed }` for every declared producer-consumer wire.
+A wire is confirmed when any consumer pin takes a type whose unique defining
+piece is the producer or a contracts block. A contracts block is a piece whose
+folder basename is `contracts`, or a tracked Rust crate named `contracts`.
+A return type alone does not confirm a wire. Confirmation does not prove a call,
+match the artifact's name to a type, or require reachability from outer pins.
+The drawing continues to use its existing code-link rule.
+
+Readers also return the block's description from a comment marker:
+
+- Rust uses the first `//! does: <one line>` inner doc line at the crate root,
+  including an explicit Cargo root path.
+- TypeScript and JavaScript use `@does <one line>` in the first JSDoc block of
+  the piece's entry file. The entry comes from root `package.json` exports,
+  then `main` when exports has no root entry, else `index.*`. Export conditions
+  can select multiple tracked entry files. Later JSDoc blocks do not count.
+
+`scan.does` contains `{ file, from, does }` records. When a row and its code both
+state `does`, their text must match exactly after marker whitespace is trimmed.
+A mismatch reports the row and both values. Either declaration can be absent.
+Markers require no published `crete` library.
+
 ### Reader interface
 
 `readers/index.mjs` registers trusted reader objects. Tables select their names;
@@ -381,13 +497,16 @@ can instead receive an explicit registry. A reader has this shape:
 	files: ['**/*.ext'],
 	manifests: ['**/manifest.ext'], // optional
 	setup(manifests, paths) {},    // optional
-	edges(file, text) { return [{ kind: 'import', to: 'src/target.ext' }]; }
+	edges(file, text) { return [{ kind: 'import', to: 'src/target.ext' }]; },
+	pins(file, text) { return [{ fn: 'run', takes: [], gives: [] }]; }, // optional
+	does(file, text) { return 'turns input into output'; }, // optional
+	typeDefinitions() { return new Map([['crate::Type', 'src/type.ext']]); } // optional
 }
 ```
 
 Setup runs once per active reader per scan. It receives matching tracked texts as
 `{ file, text }` and all readable tracked paths. A setup failure is a finding and
-prevents that reader's edge calls; other readers continue. Readers must use the
+prevents that reader's file calls; other readers continue. Readers must use the
 supplied texts and paths without reading project files or running project code.
 
 Edges use `to` and `kind`; optional `phase` is `runtime` or `test`, and optional
@@ -405,14 +524,14 @@ to perform filesystem I/O. Neither reader is exported as a package subpath.
 ## Library and verification
 
 ```js
-import { scan, validateTable, checkFlows, view, draw, diagramBlock, checkDiagram } from '@crete/structure';
+import { scan, validateTable, checkFlows, confirmedWires, view, draw, diagramBlock, checkDiagram } from '@crete/structure';
 ```
 
 The same functions are available from `/scan`, `/schema`, `/flows`, and `/draw`.
 `validateTable(table)` returns shape problems without filesystem access.
 `checkFlows(root, table)` validates first and returns `{ problems, dead }`, where
 `dead` contains `{ piece, reason }`. `scan` applies exceptions and returns
-`{ files, directories, edges, problems, outsideCoverage }`. Each normalized edge
+`{ files, directories, edges, pins, typeOwners, does, problems, outsideCoverage }`. Each normalized edge
 has `{ file, from, phase, kind, target, detail }`. Permitted computed edges also
 have `status: "permitted-dynamic"` and the declaration's `reason`. Callers should check `problems`
 for emptiness; diagnostic wording is not a structured API.

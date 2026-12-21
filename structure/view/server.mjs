@@ -1,26 +1,31 @@
 #!/usr/bin/env node
-// The owner's live view of one repository: `node structure/view/server.mjs [ROOT] [--port N]`, then open the printed
-// address. Pages are drawn from the table and the scanned code only. Box colours come from checks this server runs
-// itself, and only checks the table marks `safe`; each result is kept with its time and commit in the repository's
-// git directory (crete/checks.json), so it survives restarts and is never part of the tracked tree.
-import { spawn, execFileSync } from 'node:child_process';
+// The owner's live view of one repository: `node structure/view/server.mjs [ROOT] [--port N] [--run-checks]`, then open
+// the printed address. Pages are drawn from the table and the scanned code only. Running a check runs the repository's
+// own code, so this server runs none unless started with --run-checks, and then only checks the table marks `safe`.
+// Box colours come from those results; each is kept with its time and commit in the repository's git directory
+// (crete/checks.json), so it survives restarts and is never part of the tracked tree.
+import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, renameSync, statSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { scan } from '../scan.mjs';
 import { validateTable } from '../schema.mjs';
-import { isStale, page } from './state.mjs';
+import { isStale, page, map } from './state.mjs';
+import { git as gitIn, storeOf, changedSince as changedIn } from './results.mjs';
+import { work as workIn, workByPiece } from './work.mjs';
+import { readProposals, measure, proposedPage } from './proposals.mjs';
 
 const TIMEOUT_MS = 30 * 60 * 1000;
 const TAIL = 8000;
-const { values, positionals } = parseArgs({ options: { port: { type: 'string', default: '4180' } }, allowPositionals: true });
+const { values, positionals } = parseArgs({ options: { port: { type: 'string', default: '4180' }, 'run-checks': { type: 'boolean', default: false } }, allowPositionals: true });
+const runsChecks = values['run-checks'];
 const root = resolve(positionals[0] ?? process.cwd());
-const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-const store = join(resolve(root, git('rev-parse', '--git-common-dir')), 'crete', 'checks.json');
+const git = (...args) => gitIn(root, ...args);
+const store = storeOf(root);
 const results = existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')) : {};
 const running = new Set(), queue = [], listeners = new Set();
-let table, inventory, head, tableStamp, stale = new Set();
+let table, inventory, head, tableStamp, stale = new Set(), work = {}, workStamp;
 
 function save() {
   mkdirSync(join(store, '..'), { recursive: true });
@@ -30,25 +35,33 @@ function save() {
 
 function notify() { for (const response of listeners) response.write('data: change\n\n'); }
 
-function changedSince(commit) {
-  try { return git('diff', '--name-only', commit, 'HEAD').split('\n').filter(Boolean); } catch { return; }
+const changedSince = commit => changedIn(root, commit);
+
+// Work under way changes without a commit here: look at the workspaces on every tick.
+function watchWork() {
+  const items = workIn(root), stamp = JSON.stringify(items);
+  if (stamp === workStamp) return;
+  [work, workStamp] = [workByPiece(table, items), stamp];
+  notify();
 }
 
 function refresh() {
   const nowHead = git('rev-parse', 'HEAD');
   const nowStamp = statSync(join(root, 'structure.json')).mtimeMs;
-  if (nowHead === head && nowStamp === tableStamp) return;
+  if (nowHead === head && nowStamp === tableStamp) return table && watchWork();
   const next = JSON.parse(readFileSync(join(root, 'structure.json'), 'utf8'));
   const problems = validateTable(next);
   if (problems.length) { console.error(`structure.json is invalid; keeping the last view:\n${problems.join('\n')}`); tableStamp = nowStamp; return; }
   [table, inventory, head, tableStamp] = [next, scan(root, next), nowHead, nowStamp];
   for (const [name, row] of Object.entries(table.pieces)) if (row.command) results[name] ? judge(name) : enqueue(name);
+  workStamp = undefined;
+  watchWork();
   notify();
   runNext();
 }
 
 function enqueue(name) {
-  if (table.pieces[name].safe === true && !running.has(name) && !queue.includes(name)) queue.push(name);
+  if (runsChecks && table.pieces[name].safe === true && !running.has(name) && !queue.includes(name)) queue.push(name);
 }
 
 function judge(name) {
@@ -83,6 +96,18 @@ function runNext() {
   });
 }
 
+// Proposals are measured again only when the code, the table, a proposal or a check result changed.
+let measuredKey, measuredProposals;
+function proposals() {
+  const read = readProposals(root), key = JSON.stringify([head, tableStamp, read, results, [...stale]]);
+  if (key !== measuredKey) {
+    const state = { results, stale, before: inventory };
+    measuredProposals = read.map(({ name, proposal, error }) => ({ name, ...(error ? { status: 'invalid', items: [], checks: [], problems: [error] } : measure(root, table, proposal, state)) }));
+    measuredKey = key;
+  }
+  return measuredProposals;
+}
+
 const files = { '/': ['page.html', 'text/html'], '/page.mjs': ['page.mjs', 'text/javascript'] };
 const server = createServer((request, response) => {
   const url = new URL(request.url, 'http://localhost');
@@ -93,13 +118,25 @@ const server = createServer((request, response) => {
   }
   if (url.pathname === '/page') {
     try {
-      const body = { repo: basename(root), head, ...page(table, inventory, url.searchParams.get('folder') ?? '.', { results, stale, running }) };
+      const folder = url.searchParams.get('folder') ?? '.', state = { results, stale, running, work };
+      const name = url.searchParams.get('proposal'), proposal = name && readProposals(root).find(item => item.name === name);
+      if (name && !proposal?.proposal) throw new Error(`no readable proposal ${name}`);
+      const shown = proposal ? { proposal: { name, ...proposals().find(item => item.name === name) }, ...proposedPage(root, table, inventory, proposal.proposal, folder, state) } : page(table, inventory, folder, state);
+      const body = { repo: basename(root), head, runsChecks, proposals: proposals().map(({ name, status }) => ({ name, status })), ...shown };
       response.writeHead(200, { 'content-type': 'application/json' });
       return response.end(JSON.stringify(body));
     } catch (error) {
       response.writeHead(404, { 'content-type': 'application/json' });
       return response.end(JSON.stringify({ error: error.message }));
     }
+  }
+  if (url.pathname === '/map') {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    return response.end(JSON.stringify({ repo: basename(root), head, ...map(table, inventory, { results, stale, running, work }) }));
+  }
+  if (url.pathname === '/proposals') {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    return response.end(JSON.stringify(proposals()));
   }
   if (url.pathname === '/events') {
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
@@ -110,5 +147,5 @@ const server = createServer((request, response) => {
 }).listen(Number(values.port), '127.0.0.1', () => {
   refresh();
   setInterval(refresh, 2000);
-  console.log(`View of ${root}: http://127.0.0.1:${server.address().port}/`);
+  console.log(`View of ${root}: http://127.0.0.1:${server.address().port}/${runsChecks ? ' (running its safe checks)' : ' (running no checks: --run-checks to measure)'}`);
 });

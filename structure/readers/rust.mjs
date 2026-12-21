@@ -1,6 +1,7 @@
 import { posix as path } from 'node:path';
 import { parser } from '@lezer/rust';
 import { parse } from 'smol-toml';
+import { rustPins } from './rust-pins.mjs';
 
 const rustName = name => name.replaceAll('-', '_');
 const computed = to => ({ kind: 'computed', to });
@@ -404,15 +405,19 @@ function rustEdges(owners, file, text, entry) {
   return [...edges.values()];
 }
 
-let index;
+let index, signatures;
 const files = ['**/*.rs', '**/Cargo.toml'];
 export default {
   name: 'rust',
   files,
-  manifests: ['**/Cargo.toml'],
+  manifests: files,
   setup(manifests, paths) {
-    index = cargoIndex(manifests, paths);
+    index = cargoIndex(manifests.filter(({ file }) => file.endsWith('Cargo.toml')), paths);
+    signatures = rustPins(index, manifests);
   },
+  does(file) { return signatures.does.get(file); },
+  pins(file) { return signatures.pins.get(file) ?? []; },
+  typeDefinitions() { return signatures.definitions; },
   edges(file, text) {
     const { crates, entries } = index;
     const dir = path.dirname(file);

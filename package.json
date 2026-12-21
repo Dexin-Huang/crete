@@ -5,7 +5,10 @@
   "type": "module",
   "license": "MIT",
   "workspaces": [
-    "structure"
+    "structure",
+    "packages/protocol",
+    "packages/gate",
+    "packages/workspace"
   ],
   "engines": {
     "node": ">=22.19"

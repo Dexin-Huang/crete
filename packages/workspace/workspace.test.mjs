@@ -1,0 +1,426 @@
+// packages/workspace/workspace.mjs on a throwaway repository: the repository never shows a worktree or a job branch, landing and
+// dropping leave no workspace behind, and neither loses work.
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const script = fileURLToPath(new URL("./workspace.mjs", import.meta.url));
+const git = (dir, ...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+const passes = ["--", process.execPath, "-e", "process.exit(require('node:fs').existsSync('work.txt') ? 0 : 1)"];
+
+function world() {
+	const top = mkdtempSync(join(tmpdir(), "workspace-"));
+	const repo = join(top, "thing");
+	mkdirSync(repo);
+	git(repo, "init", "-q", "-b", "main");
+	for (const [key, value] of [["user.name", "t"], ["user.email", "t@example.invalid"], ["commit.gpgsign", "false"], ["tag.gpgsign", "false"]]) git(repo, "config", "--local", key, value);
+	const commit = (dir, file) => {
+		writeFileSync(join(dir, file), `${file}\n`);
+		git(dir, "add", file);
+		git(dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", file);
+		return git(dir, "rev-parse", "HEAD");
+	};
+	commit(repo, "base.txt");
+	const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, CRETE_WORKSPACES: undefined, CRETE_HOME: top } });
+	const add = (branch) => {
+		const added = run("add", branch);
+		assert.equal(added.status, 0, added.stderr);
+		const dir = added.stdout.trim();
+		assert.ok(dir.startsWith(join(top, "workspaces", "thing")), dir);
+		return dir;
+	};
+	/** The repository as rule 9 wants it at every moment: one checkout, on main, no job branch. */
+	const single = () => git(repo, "worktree", "list").split("\n").length === 1 && git(repo, "branch", "--format=%(refname:short)") === "main";
+	return { top, repo, run, add, commit, single };
+}
+
+test("a workspace is a clone outside the repository: the repository shows no worktree and no branch for it", () => {
+	const { repo, add, commit, single } = world();
+	const dir = add("job/one");
+	commit(dir, "work.txt");
+	assert.equal(git(dir, "branch", "--show-current"), "job/one");
+	assert.ok(!dir.startsWith(repo) && single());
+});
+
+test("landing runs the gate in the workspace, moves main to the branch, and removes the workspace", () => {
+	const { top, repo, run, add, commit, single } = world();
+	const dir = add("job/one");
+	const tip = commit(dir, "work.txt");
+	const landed = run("land", "job/one", ...passes);
+	assert.equal(landed.status, 0, landed.stderr);
+	assert.equal(git(repo, "rev-parse", "main"), tip);
+	assert.ok(existsSync(join(repo, "work.txt")) && single());
+	assert.ok(!existsSync(join(top, "workspaces", "thing")));
+});
+
+test("a failing gate lands nothing and keeps the work; a gate is required", () => {
+	const { repo, run, add, commit } = world();
+	const dir = add("two");
+	const tip = commit(dir, "other.txt");
+	const before = git(repo, "rev-parse", "main");
+	assert.equal(run("land", "two", ...passes).status, 1);
+	assert.equal(run("land", "two").status, 1);
+	assert.equal(git(repo, "rev-parse", "main"), before);
+	assert.equal(git(dir, "rev-parse", "HEAD"), tip);
+});
+
+test("a repository with a rulebook lands only through Crete's gate: a failing check keeps the work, a passing one lands", () => {
+	const { repo, add, run, commit } = world();
+	mkdirSync(join(repo, ".crete"));
+	mkdirSync(join(repo, "node_modules/outside"), { recursive: true });
+	writeFileSync(join(repo, "node_modules/outside/ok.txt"), "installed\n");
+	writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
+	git(repo, "add", ".gitignore");
+	// The gate's checkout has no node_modules of its own: the check sees the repository's installed packages.
+	const check = "const fs = require('node:fs'); const ok = fs.existsSync('work.txt') && fs.existsSync('node_modules/outside/ok.txt'); console.log(ok ? 'work found' : 'no work'); process.exit(ok ? 0 : 1)";
+	writeFileSync(join(repo, ".crete/rulebook.json"), JSON.stringify({ version: 1, checks: [{ name: "work", run: [process.execPath, "-e", check], timeoutMs: 60000 }] }));
+	git(repo, "add", ".crete");
+	commit(repo, "rules.txt");
+	const dir = add("governed");
+	commit(dir, "other.txt");
+	assert.equal(run("land", "governed", ...passes).status, 1, "a governed repository takes no gate command");
+	const refused = run("land", "governed");
+	assert.equal(refused.status, 1);
+	assert.match(refused.stderr, /did not land governed: rejected[\s\S]*work: failed/);
+	assert.ok(existsSync(dir));
+	const before = git(repo, "rev-parse", "main");
+	commit(dir, "work.txt");
+	const landed = run("land", "governed");
+	assert.equal(landed.status, 0, landed.stderr);
+	assert.notEqual(git(repo, "rev-parse", "main"), before);
+	assert.ok(existsSync(join(repo, "work.txt")));
+	assert.ok(!existsSync(dir));
+});
+
+test("a protected path lands only with the owner's key", (t) => {
+	const { top, repo, add, run, commit } = world();
+	mkdirSync(join(repo, ".crete"));
+	writeFileSync(join(repo, ".crete/rulebook.json"), JSON.stringify({ version: 1, checks: [{ name: "any", run: [process.execPath, "-e", "console.log('ran')"], timeoutMs: 60000 }], protected: ["table.txt"] }));
+	git(repo, "add", ".crete");
+	commit(repo, "rules.txt");
+	const hash = join(top, "operator.sha256");
+	writeFileSync(hash, createHash("sha256").update("the-owner", "utf8").digest("hex"));
+	process.env.CRETE_OPERATOR_HASH = hash;
+	t.after(() => {
+		delete process.env.CRETE_OPERATOR_HASH;
+		delete process.env.GATE_OPERATOR_TOKEN;
+	});
+	const dir = add("table");
+	commit(dir, "table.txt");
+	const refusal = run("land", "table");
+	assert.match(refusal.stderr, /this changes the rules/);
+	assert.match(refusal.stderr, /crete-workspace land 'table' --owner.*owner's key.*ask the owner/);
+	assert.doesNotMatch(refusal.stderr, /submitRuleChange|fix the finding, commit/);
+	process.env.GATE_OPERATOR_TOKEN = "not-the-owner";
+	const wrongKey = run("land", "table", "--owner");
+	assert.equal(wrongKey.status, 1);
+	assert.match(wrongKey.stderr, /the operator token does not match; check that CRETE_OWNER_KEY_COMMAND returns the key registered by owner init, or ask the owner/);
+	assert.ok(!wrongKey.stderr.includes("not-the-owner"));
+	assert.ok(existsSync(dir));
+	process.env.GATE_OPERATOR_TOKEN = "the-owner";
+	const landed = run("land", "table", "--owner");
+	assert.equal(landed.status, 0, landed.stderr);
+	assert.ok(existsSync(join(repo, "table.txt")));
+});
+
+test('protected-file refusal also reports cheap structure findings without running checks', () => {
+	const { repo, add, run, commit } = world();
+	const row = paths => ({ paths: [paths], kind: 'runtime', consumes: ['request'], produces: ['answer'], imports: { runtime: [], test: [] }, launches: [], external: { runtime: [], test: [] }, readers: ['node'] });
+	const table = { version: 1, pieceRoots: [], testPaths: [], contractRoots: ['structure.json'], artifacts: { request: { meaning: 'Input', contract: 'structure.json' }, answer: { meaning: 'Output', contract: 'structure.json' } }, inputs: ['request'], deliverables: ['answer'], exceptions: [], pieces: {
+		root: row('**'), service: row('packages/service/**'),
+		graph: { ...row('checks/graph/**'), kind: 'check', guards: ['root', 'service'], command: 'echo CHECK-MUST-NOT-RUN; exit 9' },
+	} };
+	mkdirSync(join(repo, '.crete'));
+	mkdirSync(join(repo, 'packages/service'), { recursive: true });
+	writeFileSync(join(repo, 'packages/service/index.mjs'), 'export const answer = 42;\n');
+	writeFileSync(join(repo, 'structure.json'), JSON.stringify(table));
+	writeFileSync(join(repo, '.crete/rulebook.json'), JSON.stringify({ version: 1, checks: [], structureChecks: { check: 'graph', timeoutMs: 60000 }, protected: ['**/package.json'] }));
+	git(repo, 'add', '--', 'structure.json', '.crete/rulebook.json', 'packages/service/index.mjs');
+	commit(repo, 'rules.txt');
+	const before = git(repo, 'rev-parse', 'main');
+	const dir = add('new-package');
+	mkdirSync(join(dir, 'packages/cli'));
+	writeFileSync(join(dir, 'packages/cli/package.json'), '{"name":"cli","type":"module"}\n');
+	writeFileSync(join(dir, 'packages/cli/index.mjs'), "import '../service/index.mjs';\n");
+	git(dir, 'add', '--', 'packages/cli');
+	commit(dir, 'change.txt');
+	const refused = run('land', 'new-package');
+	assert.equal(refused.status, 1);
+	assert.match(refused.stderr, /this changes the rules/);
+	assert.match(refused.stderr, /packages\/cli\/index.mjs \(runtime\): import -> service/);
+	assert.doesNotMatch(refused.stderr, /CHECK-MUST-NOT-RUN/);
+	assert.equal(git(repo, 'rev-parse', 'main'), before);
+	writeFileSync(join(dir, 'structure.json'), '{broken');
+	git(dir, 'add', '--', 'structure.json');
+	commit(dir, 'invalid-table.txt');
+	const invalid = run('land', 'new-package');
+	assert.equal(invalid.status, 1);
+	assert.match(invalid.stderr, /this changes the rules/);
+	assert.match(invalid.stderr, /structure.json: invalid JSON/);
+	assert.equal(git(repo, 'rev-parse', 'main'), before);
+});
+
+test("a branch that does not contain main is refused until main is pulled in: the gate runs on what lands", () => {
+	const { repo, run, add, commit, single } = world();
+	const dir = add("three");
+	commit(dir, "work.txt");
+	const moved = commit(repo, "elsewhere.txt");
+	assert.equal(run("land", "three", ...passes).status, 1);
+	assert.equal(git(repo, "rev-parse", "main"), moved);
+	git(dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "pull", "-q", "--no-rebase", "--no-edit", "origin", "main");
+	assert.equal(run("land", "three", ...passes).status, 0);
+	assert.ok(existsSync(join(repo, "work.txt")) && existsSync(join(repo, "elsewhere.txt")) && single());
+	assert.ok(!existsSync(dir));
+});
+
+test("work is never removed: uncommitted files, a gate's leftovers and commits on another branch all refuse", () => {
+	const { repo, run, add, commit } = world();
+	const dir = add("four");
+	commit(dir, "work.txt");
+	const before = git(repo, "rev-parse", "main");
+	const litter = ["--", process.execPath, "-e", "require('node:fs').writeFileSync('left-by-gate.txt', '')"];
+	assert.equal(run("land", "four", ...litter).status, 1);
+	assert.equal(run("drop", "four").status, 1);
+	assert.equal(git(repo, "rev-parse", "main"), before);
+	assert.ok(existsSync(join(dir, "left-by-gate.txt")));
+
+	const other = add("five");
+	git(other, "checkout", "-q", "-b", "aside");
+	commit(other, "aside.txt");
+	git(other, "checkout", "-q", "five");
+	assert.equal(run("drop", "five").status, 1);
+	assert.match(run("drop", "five").stderr, /aside/);
+	assert.ok(existsSync(other));
+});
+
+test("dropping keeps a tip that is not on main as a tag in the repository, and tags nothing for landed work", () => {
+	const { repo, run, add, commit, single } = world();
+	const dead = add("cand/dead");
+	const tip = commit(dead, "work.txt");
+	const dropped = run("drop", "cand/dead");
+	assert.equal(dropped.status, 0, dropped.stderr);
+	assert.equal(dropped.stdout.trim(), `kept tag kept/cand/dead at ${tip}`);
+	assert.equal(git(repo, "rev-parse", "kept/cand/dead"), tip);
+	assert.ok(!existsSync(dead) && single());
+	const idle = add("idle");
+	const idleDrop = run("drop", "idle");
+	assert.equal(idleDrop.status, 0, idleDrop.stderr);
+	assert.equal(idleDrop.stdout.trim(), `dropped idle; ${git(repo, "rev-parse", "main")} is already on main`);
+	assert.equal(git(repo, "tag", "--list", "kept/idle"), "");
+	assert.ok(!existsSync(idle) && single());
+});
+
+test("the gate runs the workspace's own packages, not the repository's: a package linked into node_modules resolves inside the workspace", () => {
+	const { repo, run, add, commit } = world();
+	for (const dir of ["packages/own", "node_modules/@scope", "node_modules/outside"]) mkdirSync(join(repo, dir), { recursive: true });
+	symlinkSync("../../packages/own", join(repo, "node_modules/@scope/own"));
+	writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
+	writeFileSync(join(repo, "packages/own/value.txt"), "old\n");
+	git(repo, "add", ".gitignore", "packages");
+	git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "own package");
+	const dir = add("six");
+	assert.equal(realpathSync(join(dir, "node_modules/@scope/own")), realpathSync(join(dir, "packages/own")));
+	assert.equal(realpathSync(join(dir, "node_modules/outside")), realpathSync(join(repo, "node_modules/outside")));
+	writeFileSync(join(dir, "packages/own/value.txt"), "new\n");
+	git(dir, "add", "packages");
+	git(dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "change");
+	const gate = ["--", process.execPath, "-e", "process.exit(require('node:fs').readFileSync('node_modules/@scope/own/value.txt', 'utf8') === 'new\\n' ? 0 : 1)"];
+	assert.equal(run("land", "six", ...gate).status, 0);
+	assert.ok(!existsSync(dir));
+});
+
+test("owner init registers a command key without exposing it, refuses reinitialization and empty or failed commands", () => {
+	const { top, repo } = world();
+	const key = "fixture-owner-secret";
+	// No inherited credential path participates in this test.
+	const run = command => {
+		const env = { ...process.env, CRETE_HOME: top, CRETE_OWNER_KEY_COMMAND: command };
+		delete env.CRETE_OPERATOR_HASH;
+		return spawnSync(process.execPath, [script, "owner", "init"], { cwd: repo, encoding: "utf8", env });
+	};
+	assert.equal(run("printf 'leaked diagnostic' >&2; exit 1").status, 1);
+	assert.ok(!existsSync(join(top, "gate/operator.sha256")));
+	const empty = run("printf ''");
+	assert.equal(empty.status, 1);
+	assert.match(empty.stderr, /CRETE_OWNER_KEY_COMMAND/);
+	const done = run(`printf '${key}'`);
+	assert.equal(done.status, 0, done.stderr);
+	assert.ok(!(done.stdout + done.stderr).includes(key));
+	assert.equal(readFileSync(join(top, "gate/operator.sha256"), "utf8").trim(), createHash("sha256").update(key).digest("hex"));
+	assert.equal(statSync(join(top, "gate/operator.sha256")).mode & 0o777, 0o600);
+	assert.match(run(`printf '${key}'`).stderr, /already initialized/);
+});
+
+for (const platform of ['darwin', 'linux']) test(`owner init --key-file creates an exclusive private key on ${platform}`, () => {
+	const { top, repo } = world();
+	const keyFile = join(top, "owner's key.txt");
+	const preload = join(top, 'platform.mjs');
+	writeFileSync(preload, `Object.defineProperty(process, 'platform', { value: '${platform}' });\n`);
+	const env = { ...process.env, CRETE_HOME: top, NODE_OPTIONS: `--import=${preload}`, CRETE_OWNER_KEY_COMMAND: 'exit 7' };
+	delete env.CRETE_OPERATOR_HASH;
+	const run = (...args) => spawnSync(process.execPath, [script, 'owner', 'init', ...args], { cwd: repo, encoding: 'utf8', env });
+	const done = run('--key-file', keyFile);
+	assert.equal(done.status, 0, done.stderr);
+	const key = readFileSync(keyFile, 'utf8').trim();
+	assert.equal(key.length, 64);
+	assert.equal(statSync(keyFile).mode & 0o777, 0o600);
+	assert.equal(readFileSync(join(top, 'gate/operator.sha256'), 'utf8').trim(), createHash('sha256').update(key).digest('hex'));
+	assert.ok(!(done.stdout + done.stderr).includes(key));
+	const line = done.stdout.split('\n').find(line => line.startsWith('export CRETE_OWNER_KEY_COMMAND='));
+	assert.ok(line, done.stdout);
+	const read = spawnSync('/bin/sh', ['-c', `${line}\neval "$CRETE_OWNER_KEY_COMMAND"`], { encoding: 'utf8' });
+	assert.equal(read.status, 0, read.stderr);
+	assert.equal(read.stdout.trim(), key);
+	assert.equal(run('--key-file', keyFile).status, 1);
+	env.CRETE_OPERATOR_HASH = join(top, 'another.sha256');
+	assert.equal(run('--key-file', keyFile).status, 1);
+	assert.equal(readFileSync(keyFile, 'utf8').trim(), key);
+	assert.ok(!existsSync(env.CRETE_OPERATOR_HASH));
+});
+
+test("the owner installs the first rulebook through its checks; a failing bootstrap does not move main", t => {
+	const { top, repo, run, add, commit } = world();
+	const command = "printf 'bootstrap-owner'";
+	process.env.CRETE_OWNER_KEY_COMMAND = command;
+	t.after(() => delete process.env.CRETE_OWNER_KEY_COMMAND);
+	assert.equal(run("owner", "init").status, 0);
+	const dir = add("adopt");
+	mkdirSync(join(dir, ".crete"));
+	writeFileSync(join(dir, ".crete/rulebook.json"), JSON.stringify({ version: 1, checks: [{ name: "work", run: [process.execPath, "-e", "require('node:fs').accessSync('work.txt')"], timeoutMs: 60000 }] }));
+	git(dir, "add", ".crete/rulebook.json");
+	commit(dir, "table.txt");
+	const before = git(repo, "rev-parse", "main");
+	assert.equal(run("land", "adopt").status, 1);
+	assert.match(run("land", "adopt", ...passes).stderr, /first rulebook is the owner/);
+	const failed = run("land", "adopt", "--owner");
+	assert.equal(failed.status, 1, failed.stderr);
+	assert.match(failed.stderr, /work: failed/);
+	assert.equal(git(repo, "rev-parse", "main"), before);
+	commit(dir, "work.txt");
+	const landed = run("land", "adopt", "--owner");
+	assert.equal(landed.status, 0, landed.stderr);
+	assert.ok(existsSync(join(repo, ".crete/rulebook.json")));
+	assert.ok(!existsSync(dir));
+});
+
+test("non-macOS owner init generates a private key and explains the command source", () => {
+	const { top, repo } = world();
+	const preload = join(top, "platform.mjs");
+	writeFileSync(preload, "Object.defineProperty(process, 'platform', { value: 'linux' });\n");
+	const env = { ...process.env, CRETE_HOME: top, NODE_OPTIONS: `--import=${preload}` };
+	for (const name of ["CRETE_OWNER_KEY_COMMAND", "CRETE_OPERATOR_HASH", "GATE_OPERATOR_TOKEN"]) delete env[name];
+	const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: repo, encoding: "utf8", env });
+	const done = run("owner", "init");
+	assert.equal(done.status, 0, done.stderr);
+	const key = readFileSync(join(top, "gate/owner.key"), "utf8").trim();
+	assert.equal(key.length, 64);
+	assert.equal(statSync(join(top, "gate/owner.key")).mode & 0o777, 0o600);
+	assert.ok(!(done.stdout + done.stderr).includes(key));
+	assert.match(done.stdout, /CRETE_OWNER_KEY_COMMAND/);
+	assert.equal(readFileSync(join(top, "gate/operator.sha256"), "utf8").trim(), createHash("sha256").update(key).digest("hex"));
+	assert.equal(run("owner", "init").status, 1);
+});
+
+test("ordinary landing publishes the executed guards to the project's map", () => {
+	const { repo, add, run, commit } = world();
+	const row = paths => ({ paths: [paths], kind: 'runtime', consumes: ['request'], produces: ['answer'], imports: { runtime: [], test: [] }, launches: [], external: { runtime: [], test: [] }, readers: [] });
+	const table = { version: 1, pieceRoots: [], testPaths: [], contractRoots: ['structure.json'], artifacts: { request: { meaning: 'Input', contract: 'structure.json' }, answer: { meaning: 'Output', contract: 'structure.json' } }, inputs: ['request'], deliverables: ['answer'], exceptions: [], pieces: {
+		root: row('**'), a: row('a/**'), b: row('b/**'),
+		graph: { ...row('checks/graph/**'), kind: 'check', guards: ['root', 'a', 'b'], command: 'echo graph-checked' },
+		'a-test': { ...row('checks/a/**'), kind: 'check', guards: ['a'], command: "printf '# tests 1\\n# pass 1\\n'" },
+		'b-test': { ...row('checks/b/**'), kind: 'check', guards: ['b'], command: "printf '# tests 1\\n# pass 1\\n'" },
+	} };
+	mkdirSync(join(repo, '.crete'));
+	mkdirSync(join(repo, 'a'));
+	writeFileSync(join(repo, 'structure.json'), JSON.stringify(table));
+	writeFileSync(join(repo, '.crete/rulebook.json'), JSON.stringify({ version: 1, checks: [{ name: 'structure-6', run: [process.execPath, '-e', "console.log('explicit check, not b-test')"], timeoutMs: 60000 }], structureChecks: { check: 'graph', timeoutMs: 60000 } }));
+	git(repo, 'add', '--', 'structure.json', '.crete/rulebook.json');
+	commit(repo, 'a/value.txt');
+	const dir = add('mapped');
+	const tip = commit(dir, 'a/new.txt');
+	const landed = run('land', 'mapped');
+	assert.equal(landed.status, 0, landed.stderr);
+	assert.match(landed.stdout, /graph: passed \(count not reported\)/);
+	assert.match(landed.stdout, /a-test: passed \(1 test\)/);
+	assert.ok(landed.stdout.includes(`landed ${tip}`));
+	assert.match(landed.stdout, /audit: .* audit --dir .* --proposal proposal-mapped-/);
+	const mapScript = fileURLToPath(new URL('../../structure/view/mcp.mjs', import.meta.url));
+	const mapped = spawnSync(process.execPath, [mapScript, '.', '--print', 'crete_map'], { cwd: repo, encoding: 'utf8' });
+	assert.equal(mapped.status, 0, mapped.stderr);
+	const stations = JSON.parse(mapped.stdout).stations;
+	assert.equal(stations.find(s => s.name === 'a').status, 'passed');
+	assert.ok(stations.find(s => s.name === 'a').checks.every(c => c.result === 'passed' && !c.stale));
+	assert.equal(stations.find(s => s.name === 'b').status, 'unmeasured');
+	const stored = JSON.parse(readFileSync(join(repo, '.git/crete/checks.json'), 'utf8'));
+	assert.equal(stored['a-test'].head, tip);
+	assert.equal(stored['a-test'].command, table.pieces['a-test'].command);
+	assert.equal(stored['b-test'], undefined);
+});
+
+test('a configured owner command takes precedence on macOS, including empty and failed commands', () => {
+	const { top, repo, add, commit } = world();
+	const tools = join(top, 'tools');
+	mkdirSync(tools);
+	const marker = join(top, 'keychain-called');
+	writeFileSync(join(tools, 'security'), '#!/bin/sh\nprintf called >> "$KEYCHAIN_PROBE"\nprintf keychain-value\n', { mode: 0o700 });
+	const preload = join(top, 'darwin.mjs');
+	writeFileSync(preload, "Object.defineProperty(process, 'platform', { value: 'darwin' });\n");
+	const env = { ...process.env, CRETE_HOME: top, PATH: `${tools}:${process.env.PATH}`, KEYCHAIN_PROBE: marker, NODE_OPTIONS: `--import=${preload}`, CRETE_OWNER_KEY_COMMAND: 'printf x' };
+	delete env.CRETE_OPERATOR_HASH;
+	delete env.GATE_OPERATOR_TOKEN;
+	const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: repo, encoding: 'utf8', env });
+	const initialized = run('owner', 'init');
+	assert.equal(initialized.status, 0, initialized.stderr);
+	assert.ok(!existsSync(marker));
+	const dir = add('command-owner');
+	mkdirSync(join(dir, '.crete'));
+	writeFileSync(join(dir, '.crete/rulebook.json'), JSON.stringify({ version: 1, checks: [{ name: 'ok', run: [process.execPath, '-e', "console.log('checked')"], timeoutMs: 60000 }] }));
+	git(dir, 'add', '--', '.crete/rulebook.json');
+	commit(dir, 'rules.txt');
+	for (const command of ['exit 7', "printf ''", '']) {
+		env.CRETE_OWNER_KEY_COMMAND = command;
+		const refused = run('land', 'command-owner', '--owner');
+		assert.equal(refused.status, 1, command);
+		assert.ok(!existsSync(marker), 'a set command must never fall back to Keychain');
+		assert.match(refused.stderr, /CRETE_OWNER_KEY_COMMAND/);
+	}
+	env.CRETE_OWNER_KEY_COMMAND = 'printf x';
+	env.GATE_OPERATOR_TOKEN = 'the-command-must-win';
+	const landed = run('land', 'command-owner', '--owner');
+	assert.equal(landed.status, 0, landed.stderr);
+	assert.ok(!existsSync(marker));
+});
+
+test('refusal summaries and crete_work name failed and skipped check stations', () => {
+	const { top, repo, add, run, commit } = world();
+	const row = paths => ({ paths: [paths], kind: 'runtime', consumes: ['request'], produces: ['answer'], imports: { runtime: [], test: [] }, launches: [], external: { runtime: [], test: [] }, readers: [] });
+	const table = { version: 1, pieceRoots: [], testPaths: [], contractRoots: ['structure.json'], artifacts: { request: { meaning: 'Input', contract: 'structure.json' }, answer: { meaning: 'Output', contract: 'structure.json' } }, inputs: ['request'], deliverables: ['answer'], exceptions: [], pieces: {
+		root: row('**'), lib: row('lib/**'),
+		'check-layout': { ...row('checks/layout/**'), kind: 'check', guards: ['root', 'lib'], command: 'echo broken-layout; exit 1' },
+		'check-lib': { ...row('checks/lib/**'), kind: 'check', guards: ['lib'], command: 'echo lib-checked' },
+	} };
+	mkdirSync(join(repo, '.crete'));
+	mkdirSync(join(repo, 'lib'));
+	writeFileSync(join(repo, 'structure.json'), JSON.stringify(table));
+	writeFileSync(join(repo, '.crete/rulebook.json'), JSON.stringify({ version: 1, checks: [], structureChecks: { check: 'check-layout', timeoutMs: 60000 } }));
+	git(repo, 'add', '--', 'structure.json', '.crete/rulebook.json');
+	const before = commit(repo, 'lib/value.txt');
+	const dir = add('failed-layout');
+	commit(dir, 'lib/new.txt');
+	const refused = run('land', 'failed-layout');
+	assert.equal(refused.status, 1);
+	const reason = 'required checks did not pass: check-layout exit 1; check-lib not run: check-layout did not pass';
+	assert.ok(refused.stderr.includes(`rejected (${reason})`), refused.stderr);
+	assert.match(refused.stderr, /check-layout: failed/);
+	assert.match(refused.stderr, /check-lib: not-run/);
+	const workScript = fileURLToPath(new URL('../../structure/view/mcp.mjs', import.meta.url));
+	const measured = spawnSync(process.execPath, [workScript, '.', '--print', 'crete_work'], { cwd: repo, encoding: 'utf8', env: { ...process.env, CRETE_HOME: top, CRETE_WORKSPACES: undefined } });
+	assert.equal(measured.status, 0, measured.stderr);
+	assert.ok(measured.stdout.includes(reason), measured.stdout);
+	assert.equal(git(repo, 'rev-parse', 'main'), before);
+});

@@ -1,6 +1,7 @@
 import { matches } from './globs.mjs';
 import { validateTable, isCheck } from './schema.mjs';
 import { readTracked } from './tracked.mjs';
+import { pieceFolders } from './folders.mjs';
 
 export function checkFlows(root, table, files) {
   const problems = files === undefined ? validateTable(table) : [];
@@ -71,4 +72,19 @@ export function checkFlows(root, table, files) {
       ? 'no verdict consumed on a path to a deliverable' : 'no path to a deliverable',
   }));
   return { problems, dead };
+}
+
+// Confirmation concerns the existence of a typed boundary, not a call or artifact-name match.
+export function confirmedWires(table, result) {
+  const folders = pieceFolders(table);
+  const contracts = new Set([...folders].filter(([, folder]) => folder.split('/').at(-1) === 'contracts').map(([id]) => id));
+  const rows = Object.entries(table.pieces);
+  return rows.flatMap(([from, producer]) => rows.flatMap(([to, consumer]) => {
+    const artifacts = producer.produces.filter(name => consumer.consumes.includes(name));
+    const confirmed = (result.pins ?? []).some(pin => pin.from === to && pin.takes.some(type => {
+      const owners = result.typeOwners?.[type] ?? [];
+      return owners.length === 1 && (owners[0] === from || contracts.has(owners[0]) || type.startsWith('contracts::'));
+    }));
+    return artifacts.map(artifact => ({ from, to, artifact, confirmed }));
+  }));
 }

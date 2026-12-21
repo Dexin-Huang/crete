@@ -10,10 +10,11 @@ import { checkPurity } from './purity.mjs';
 
 export function scan(root, table, registered) {
   const schema = validateTable(table);
-  if (schema.length) return { files: [], directories: [], edges: [], problems: schema, outsideCoverage: [] };
+  if (schema.length) return { files: [], directories: [], edges: [], pins: [], typeOwners: {}, does: [], problems: schema, outsideCoverage: [] };
   root = realpathSync(root);
   const { files, directories, nestedModules, problems } = readTracked(root);
-  const edges = [];
+  const edges = [], pins = [], does = [];
+  const typeOwners = {};
   const readable = new Set(files);
   const trackedFolders = new Set(['', ...files.flatMap(file => file.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/')))]);
   // A path inside the repository that is neither a tracked file nor a folder holding one: its code is never read.
@@ -75,7 +76,15 @@ export function scan(root, table, registered) {
     for (const reader of assigned) {
       if (failedReaders.has(reader.name)) continue;
       let found;
-      try { found = reader.edges(file, source); } catch (error) {
+      try {
+        found = reader.edges(file, source);
+        const marker = reader.does?.(file, source);
+        if (marker !== undefined) {
+          does.push({ file, from: owner(file), does: marker });
+          if (row.does !== undefined && row.does !== marker) problems.push(`${owner(file)}: does marker in ${file} disagrees with table (code: ${JSON.stringify(marker)}, table: ${JSON.stringify(row.does)})`);
+        }
+        for (const pin of reader.pins?.(file, source) ?? []) pins.push({ file, from: owner(file), ...pin });
+      } catch (error) {
         problems.push(`${file}: ${reader.name} reader: ${error.message}`);
         continue;
       }
@@ -93,6 +102,17 @@ export function scan(root, table, registered) {
     }
   }
 
+  for (const reader of readers) {
+    if (!activeReaders.has(reader.name) || failedReaders.has(reader.name)) continue;
+    for (const [type, file] of reader.typeDefinitions?.() ?? []) {
+      const piece = owner(file);
+      if (piece) {
+        typeOwners[type] ??= [];
+        if (!typeOwners[type].includes(piece)) typeOwners[type].push(piece);
+      }
+    }
+  }
+  const uniquePins = [...new Map(pins.map(pin => [JSON.stringify(pin), pin])).values()];
   const unique = [...new Map(edges.map(edge => [JSON.stringify(edge), edge])).values()];
   const used = new Set(), dynamic = new Set();
   function allowed(edge) {
@@ -129,5 +149,5 @@ export function scan(root, table, registered) {
     else problems.push(`dead station ${piece}: ${reason}`);
   }
   table.exceptions.forEach((item, i) => { if (!used.has(i)) problems.push(`stale or invalid exception: ${JSON.stringify(item)}`); });
-  return { files: covered, directories, edges: unique, problems, outsideCoverage };
+  return { files: covered, directories, edges: unique, pins: uniquePins, typeOwners, does, problems, outsideCoverage };
 }

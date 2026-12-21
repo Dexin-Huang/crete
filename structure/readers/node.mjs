@@ -3,6 +3,7 @@ import { matches } from '../globs.mjs';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
+import { nodePins } from './node-pins.mjs';
 
 const CODE = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx'];
 const SOURCE = CODE.map(ext => `**/*${ext}`);
@@ -44,6 +45,7 @@ function lexicalLoads(source) {
 
 export function createNodeReader({ root, folders = new Map(), pieces = {}, owner = () => undefined, nestedModules = [], launchFiles = [] }) {
   let texts = new Map(), trees = new Map(), values = new Map(), bindings = new Map(), origins = new Map(), activeOrigins = new Set();
+  let entries = new Set(), signatures = { pins: new Map(), definitions: new Map() };
   function tree(file) {
     if (!trees.has(file)) trees.set(file, ts.createSourceFile(file, texts.get(file), ts.ScriptTarget.Latest, true));
     return trees.get(file);
@@ -270,10 +272,40 @@ export function createNodeReader({ root, folders = new Map(), pieces = {}, owner
     files: [...SOURCE, ...JSON_FILES],
     // Source modules also supply imported constants used to recover static launches.
     manifests: [...SOURCE, ...JSON_FILES],
+    pins(file) { return signatures.pins.get(file) ?? []; },
+    typeDefinitions() { return signatures.definitions; },
+    does(file, text) {
+      if (!entries.has(file)) return;
+      const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
+      for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+        if (token !== ts.SyntaxKind.MultiLineCommentTrivia || !scanner.getTokenText().startsWith('/**')) continue;
+        const doc = scanner.getTokenText().slice(3, -2);
+        return doc.match(/(?:^|\n)\s*\*?\s*@does\s+([^\r\n]+?)\s*(?:\r?\n|$)/)?.[1]?.trim();
+      }
+    },
     setup(manifests) {
       for (const path of nestedModules) if (pieces[owner(path + '/')]?.node?.noNestedModules) throw new Error(`${path}: nested node_modules forbidden`);
       texts = new Map(manifests.map(({ file, text }) => [file, text]));
       trees = new Map(); values = new Map(); bindings = new Map(); origins = new Map(); activeOrigins = new Set();
+      signatures = nodePins(texts, owner, folders, pieces);
+      entries = new Set();
+      function targets(value) {
+        if (typeof value === 'string') return [value];
+        if (!value || typeof value !== 'object') return [];
+        return Object.values(value).flatMap(targets);
+      }
+      for (const [id, folder] of folders) {
+        const file = join(folder, 'package.json');
+        let manifest;
+        try { manifest = JSON.parse(texts.get(file) ?? '{}'); } catch { continue; }
+        const exported = manifest.exports;
+        const entry = exported && typeof exported === 'object' && !Array.isArray(exported) && Object.keys(exported).some(key => key.startsWith('.')) ? exported['.'] : exported;
+        const paths = entry !== undefined ? targets(entry) : manifest.main !== undefined ? targets(manifest.main) : CODE.map(ext => './index' + ext);
+        for (const target of paths) {
+          const resolved = localTarget(file, target);
+          if (texts.has(resolved) && owner(resolved) === id) entries.add(resolved);
+        }
+      }
     },
     edges(file, text) {
       const found = [];

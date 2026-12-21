@@ -16,6 +16,37 @@ function project(t) {
   return result;
 }
 
+test('apply-proposal merges the table, validates the code, and leaves invalid patches unwritten', t => {
+  const { dir, table } = project(t);
+  mkdirSync(join(dir, 'proposals'));
+  const file = join(dir, 'proposals/change.json');
+  const patch = { why: 'Permit the intended dependency', checks: [], table: { pieces: { a: { imports: { runtime: ['b'] } } } } };
+  writeFileSync(join(dir, 'packages/a/index.mjs'), "import '../b/index.mjs';\n");
+  writeFileSync(file, JSON.stringify(patch));
+  const applied = run(dir, 'apply-proposal', 'proposals/change.json');
+  assert.equal(applied.status, 0, applied.stderr + applied.stdout);
+  const updated = JSON.parse(readFileSync(join(dir, 'structure.json'), 'utf8'));
+  assert.deepEqual(updated.pieces.a.imports.runtime, ['b']);
+  assert.deepEqual(updated.pieces.a.imports.test, table.pieces.a.imports.test);
+  assert.equal(run(dir, 'check').status, 0);
+  const saved = readFileSync(join(dir, 'structure.json'), 'utf8');
+  for (const table of [{ pieces: { a: { imports: { runtime: [] } } } }, { pieces: { b: null } }, { version: 99 }]) {
+    writeFileSync(file, JSON.stringify({ table }));
+    const refused = run(packageRoot, 'apply-proposal', file, '--root', dir);
+    assert.equal(refused.status, 1, refused.stderr + refused.stdout);
+    assert.equal(readFileSync(join(dir, 'structure.json'), 'utf8'), saved);
+  }
+  for (const [proposal, message] of [[[], 'a proposal is a JSON object'], [{ why: 'x' }, 'table must be an object'], [{ table: {}, plan: 1 }, 'unknown field plan']]) {
+    writeFileSync(file, JSON.stringify(proposal));
+    const refused = run(dir, 'apply-proposal', 'proposals/change.json');
+    assert.equal(refused.status, 1, refused.stderr + refused.stdout);
+    assert.match(refused.stderr, new RegExp(message));
+    assert.equal(readFileSync(join(dir, 'structure.json'), 'utf8'), saved);
+  }
+  assert.equal(run(dir, 'apply-proposal').status, 2);
+  assert.equal(run(dir, 'apply-proposal', 'missing.json').status, 2);
+});
+
 test('package declares its v1 bin, exports and standalone runtime dependency', () => {
   const pkg = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
   assert.equal(pkg.name, '@crete/structure');

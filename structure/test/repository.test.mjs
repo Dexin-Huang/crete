@@ -1,5 +1,6 @@
 import '../mirror/mirror.test.mjs';
 import '../mirror/rust.test.mjs';
+import '../mirror/pins.test.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -69,4 +70,13 @@ test('packed package installs and checks an outside project without the Crete tr
   assert.match(invalid.stderr, /^usage: structure /);
   const imports = spawnSync(process.execPath, ['--input-type=module', '-e', "import { scan, draw, checkFlows, validateTable } from '@crete/structure'; if (![scan, draw, checkFlows, validateTable].every(fn => typeof fn === 'function')) process.exit(1)"], { cwd: dir, encoding: 'utf8' });
   assert.equal(imports.status, 0, imports.stderr);
+  writeFileSync(join(dir, 'packages/a/index.mjs'), '');
+  writeFileSync(join(dir, 'packages/a/platform.ts'), 'export function platform(signal: AbortSignal, env: NodeJS.ProcessEnv): Promise<void> { throw 0; }');
+  assert.equal(spawnSync('git', ['add', '--', 'packages/a/platform.ts'], { cwd: dir }).status, 0);
+  const inventory = spawnSync(installed, ['inventory'], { cwd: dir, env, encoding: 'utf8', timeout: 60000 });
+  assert.equal(inventory.status, 0, inventory.stderr);
+  const pin = JSON.parse(inventory.stdout).pins.find(pin => pin.fn === 'platform');
+  assert.deepEqual(pin.takes, ['builtin:AbortSignal', 'builtin:NodeJS.ProcessEnv']);
+  assert.deepEqual(pin.gives, ['builtin:Promise']);
+  assert.equal(pin.unresolved, undefined);
 });

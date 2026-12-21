@@ -1,8 +1,29 @@
 import { view } from '../draw.mjs';
 import { isCheck } from '../schema.mjs';
 import { ownersOf, pieceFolders } from '../folders.mjs';
+import { confirmedWires } from '../flows.mjs';
 
 const segments = folder => folder === '.' ? [] : folder.split('/');
+
+// What kind of part a block is, from what the checker measured it uses: outside libraries and launched programs.
+// A library's meaning is this fixed list; a block none of it applies to is a plain part, never a guess.
+const SCREEN = /^(three|react|react-dom|@earendil-works\/pi-tui|ratatui|bevy|egui|eframe|@excalidraw\/excalidraw|pixi\.js|wgpu|winit)(\/|$)/;
+const MODEL = /^(@earendil-works\/pi-ai|@anthropic-ai\/sdk|openai|@google\/genai|async-openai)(\/|$)/;
+const SERVICE = /^(axum|hyper|actix-web|warp|express|fastify|koa|ws)(\/|$)/;
+const STORAGE = /^(rusqlite|sqlx|diesel|sea-orm|redb|sled|rocksdb|heed|lmdb|tokio-postgres|postgres|mongodb|redis|ioredis|duckdb|better-sqlite3|sqlite3|node:sqlite|pg|mysql2|@prisma\/client|drizzle-orm|knex|level)(\/|$)/;
+export function kindOf(rows) {
+  const blocks = rows.filter(row => !isCheck(row));
+  if (!blocks.length) return rows.length ? 'check' : 'part';
+  const uses = blocks.flatMap(row => row.external.runtime);
+  if (uses.some(name => SCREEN.test(name))) return 'screen';
+  if (uses.some(name => MODEL.test(name))) return 'model';
+  if (uses.some(name => SERVICE.test(name))) return 'service';
+  if (uses.some(name => STORAGE.test(name))) return 'storage';
+  if (blocks.some(row => row.launches.length || row.external.programs?.runtime?.length)) return 'programs';
+  if (blocks.every(row => row.pure)) return 'logic';
+  return 'part';
+}
+
 const under = (folder, top) => top === '.' || folder === top || folder.startsWith(top + '/');
 
 // A check's last result no longer speaks for the code when its command changed, or when a commit since then changed
@@ -15,10 +36,59 @@ export function isStale(table, name, result, changed) {
   return changed.some(file => ownersOf(file, folders).some(owner => concerned.has(owner)));
 }
 
+const target = item => typeof item === 'string' ? item : item.piece;
+
+// What a piece does: its table row's line, else the line its code states (the two must agree when both exist).
+const doesOf = (table, inventory, name) => table.pieces[name].does ?? (inventory.does ?? []).find(item => item.from === name)?.does;
+// A piece's public functions, as the checker read them from its code.
+const pinsOf = (inventory, names) => (inventory.pins ?? []).filter(pin => names.includes(pin.from)).map(({ from, ...pin }) => pin);
+
+// One entry per piece of work, its files from every piece of the box.
+function joined(entries) {
+  const out = new Map();
+  for (const entry of entries) {
+    const seen = out.get(entry.name);
+    out.set(entry.name, seen ? { ...seen, files: [...new Set([...seen.files, ...entry.files])].sort() } : entry);
+  }
+  return [...out.values()];
+}
+
+const statusOf = checks => {
+  const measured = checks.filter(check => check.result);
+  return !checks.length ? 'unwatched' : measured.some(check => check.result !== 'passed') ? 'failed' : measured.length === checks.length ? 'passed' : 'unmeasured';
+};
+
+// The whole map in one object, for agents: every station with what it is, what flows in and out, what it uses, its
+// checks and their last measured results, and the checker's findings. Pages are views of this; this is the state.
+export function map(table, inventory, { results = {}, stale = new Set(), running = new Set(), work = {} } = {}) {
+  const folders = pieceFolders(table);
+  const measure = name => {
+    const result = results[name];
+    return { name, safe: table.pieces[name].safe === true, running: running.has(name), ...(result && { result: result.result, at: result.at, stale: stale.has(name) }) };
+  };
+  const stations = Object.entries(table.pieces).map(([name, row]) => {
+    const checks = Object.entries(table.pieces).filter(([other, r]) => isCheck(r) && (other === name || r.guards.includes(name))).map(([other]) => measure(other));
+    const does = doesOf(table, inventory, name);
+    return {
+      name, folder: folders.get(name), kind: isCheck(row) ? 'check' : kindOf([row]), ...(does && { does }), pure: row.pure === true,
+      consumes: row.consumes, produces: row.produces,
+      uses: [...new Set(row.imports.runtime.map(target))], launches: [...new Set(row.launches.map(target))],
+      libraries: row.external.runtime.filter(name => !name.endsWith('/**')), programs: row.external.programs?.runtime ?? [],
+      ...(isCheck(row) && { guards: row.guards, command: row.command }),
+      checks, status: statusOf(checks), work: work[name] ?? [], pins: pinsOf(inventory, [name]),
+      unseen: Boolean(row.dynamic), excused: table.exceptions.some(item => item.kind === 'dead-station' && item.piece === name),
+    };
+  });
+  return { artifacts: table.artifacts, inputs: table.inputs, deliverables: table.deliverables, stations, wires: confirmedWires(table, inventory), problems: inventory.problems };
+}
+
 // One page of the owner's view: the boxes one folder step below FOLDER, the outside boxes they connect to, and the
 // measured state of every box. `results` maps a check name to its last run; `stale` and `running` are sets of names.
-export function page(table, inventory, folder, { results = {}, stale = new Set(), running = new Set() } = {}) {
+export function page(table, inventory, folder, { results = {}, stale = new Set(), running = new Set(), work = {} } = {}) {
   const { boxes, place, edges } = view(table, inventory, { focus: folder, depth: 1, neighbours: true });
+  // A wire is confirmed when the consumer's public functions take a type the producer defines (structure's rule).
+  const confirmed = new Set(confirmedWires(table, inventory).filter(wire => wire.confirmed && place.has(wire.from) && place.has(wire.to))
+    .map(wire => [place.get(wire.from), place.get(wire.to), wire.artifact].join('\n')));
   const folders = pieceFolders(table);
   const here = box => [...place].filter(([, at]) => at === box).map(([name]) => name);
   const shown = boxes.filter(box => box.folder !== folder || here(folder).length);
@@ -39,14 +109,22 @@ export function page(table, inventory, folder, { results = {}, stale = new Set()
       const checks = outside ? [] : Object.entries(table.pieces)
         .filter(([name, row]) => isCheck(row) && (pieces.includes(name) || row.guards.some(target => pieces.includes(target))))
         .map(([name]) => measure(name));
-      const results = checks.filter(check => check.result);
       const own = under(folder, at);
       const inside = own ? pieces : [...folders].filter(([, other]) => under(other, at)).map(([name]) => name);
       const blocks = inside.filter(name => !isCheck(table.pieces[name]));
+      const rows = inside.map(name => table.pieces[name]);
+      const runtime = rows.filter(row => !isCheck(row));
       return {
         folder: at, outside, open, self: at === folder, own, pieces,
+        kind: outside ? 'outside' : blocks.length > 1 ? 'module' : kindOf(rows),
+        paths: rows.flatMap(row => row.paths),
+        uses: [...new Set(runtime.flatMap(row => row.external.runtime).filter(name => !name.endsWith('/**')))].sort(),
+        programs: [...new Set(runtime.flatMap(row => row.external.programs?.runtime ?? []))].sort(),
+        launches: [...new Set(runtime.flatMap(row => row.launches))].sort(),
         stations: inside.length,
-        does: pieces.length === 1 && (own || !open) ? table.pieces[pieces[0]].does : undefined,
+        blocks,
+        does: blocks.length === 1 ? doesOf(table, inventory, blocks[0]) : undefined,
+        pins: outside || blocks.length !== 1 ? [] : pinsOf(inventory, blocks),
         rust: blocks.filter(name => table.pieces[name].readers.includes('rust')).length,
         pure: blocks.filter(name => table.pieces[name].pure).length,
         ins: ins(at).filter(name => !everyone.includes(name)),
@@ -54,12 +132,11 @@ export function page(table, inventory, folder, { results = {}, stale = new Set()
         unseen: pieces.some(name => table.pieces[name].dynamic),
         excused: table.exceptions.some(item => item.kind === 'dead-station' && pieces.includes(item.piece)),
         checks,
-        status: outside ? 'outside'
-          : !checks.length ? 'unwatched'
-          : results.some(check => check.result !== 'passed') ? 'failed'
-          : results.length === checks.length ? 'passed' : 'unmeasured',
+        status: outside ? 'outside' : statusOf(checks),
+        work: outside ? [] : joined(inside.flatMap(name => work[name] ?? [])),
       };
     }),
-    arrows: edges.filter(edge => !edge.guard && ends.has(edge.from) && ends.has(edge.to)).map(({ from, to, labels }) => ({ from, to, labels })),
+    arrows: edges.filter(edge => !edge.guard && ends.has(edge.from) && ends.has(edge.to))
+      .map(({ from, to, labels }) => ({ from, to, labels, confirmed: labels.filter(label => confirmed.has([from, to, label].join('\n'))) })),
   };
 }

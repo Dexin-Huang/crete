@@ -22,3 +22,32 @@ Rust reports source-use edges and declaration-only edges in separate channels. A
 
 Reports include elapsed milliseconds, resource-gate wait milliseconds, active milliseconds, and the number of oracle evaluations (including reduction). Resource waits are separated from the five-minute work budget. All Cargo checks and generated Node executions are serialized. `planted-rust.patch` removes source findings while preserving manifest findings; the harness test requires both the comparison and the actual CLI to detect it.
 
+
+`node --test structure/mirror/pins.test.mjs` compares Rust pins with rustdoc JSON
+from a small local workspace. It runs `cargo rustdoc --offline --lib --jobs 1`
+with nightly JSON output, temporary Cargo home and target directories, and no
+registry dependencies. The test skips when Cargo or a nightly compiler is
+unavailable. Other compiler failures fail the test.
+
+The compiler supplies public reachability, re-export names, method owners, and
+resolved input and output types. The fixture covers free functions, nested
+modules, private exclusions, re-exports, inherent methods, a local trait on a
+foreign type, and a foreign trait on a local type. The comparison rejects a
+planted missing method and a wrong input type. It does not cover macros,
+conditional compilation, arbitrary generic receivers, or every rustdoc JSON
+version. The repository test suite includes this mirror.
+
+## Node platform type names
+
+`readers/node-platform.json` records global and exported type names from `@types/node`
+26.6.6. The pin reader uses this inventory without loading an installed Node declaration
+package or adding a runtime dependency. Project declarations take precedence over platform names.
+
+To regenerate it from an existing `@types/node` installation, run from the repository root:
+
+```sh
+node structure/mirror/node-platform.mjs node_modules/@types/node > structure/readers/node-platform.json
+```
+
+The command exits nonzero if the source package or TypeScript entry point cannot be read.
+The generated JSON records the source version. Review changes to both names and version.

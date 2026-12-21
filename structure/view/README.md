@@ -1,12 +1,16 @@
 # The owner's view
 
 ```sh
-node structure/view/server.mjs [ROOT] [--port 4180]
+node structure/view/server.mjs [ROOT] [--port 4180] [--run-checks]
 ```
 
 Serves a live view of one governed repository at `http://127.0.0.1:PORT/`. Each folder of the piece tree is one
-page; double-clicking a box opens that folder's page, and the trail at the top leads back. Pages are drawn only
-from `structure.json` and the scanned code, laid out automatically, and cannot be edited.
+page, drawn like the owner's Excalidraw whiteboard: outside inputs on the left, deliverables on the right, one box per
+folder filled by its measured checks (a folder of several parts is a frame listing them), and one arrow per pair of
+boxes labelled with the artifacts it carries. Double-clicking a box opens that
+folder's page, and the trail at the top leads back. Clicking a box shows its details in the side panel; clicking an
+input, a deliverable or a wire follows that artifact across the page. Pages are drawn only from
+`structure.json` and the scanned code, laid out automatically, and cannot be edited.
 
 ## A page
 
@@ -19,14 +23,77 @@ from `structure.json` and the scanned code, laid out automatically, and cannot b
   only for the pieces that own its folder itself: the `self` box, or an outside folder containing `FOLDER`.
 - `everyone`: inputs read by every inside box, removed from their `ins`.
 - `arrows`: artifact flows and code use (`import`, `launch`) between boxes on the page. Guards are not arrows: a box's
-  `checks` are the check pieces inside it and the check pieces guarding a piece inside it.
+  `checks` are the check pieces inside it and the check pieces guarding a piece inside it. Each arrow lists in
+  `confirmed` the artifacts the code confirms (`confirmedWires` of `@crete/structure`: a public function of a
+  consuming piece takes a type the producing piece defines). The page draws an arrow solid when the code confirms
+  every artifact it carries, dashed otherwise.
+- `does`: what a box of one block does, from its table row, else from the marker its code states. `pins`: that
+  block's public functions as the checker read them (`fn`, the types it `takes` and `gives`, `unresolved` types).
+- `kind`: what the box is, from what the checker measured its pieces use. `module` when it holds more than one
+  non-check piece; otherwise `screen`, `model` or `service` when a runtime library on a fixed list in `state.mjs` says
+  so (in that order), `programs` when it launches pieces or programs, `logic` when every piece is proven pure, `check`
+  when it holds only checks, else `part`. Files, ports and databases are not recorded by the readers, so no kind
+  claims them. Each box also lists its `paths`, the non-check pieces inside it (`blocks`), the outside libraries it
+  `uses`, the `programs` it runs and the pieces it `launches`.
 - `status`: `failed` when any check's last result is not `passed`; `passed` when every check has passed; `unmeasured`
   when some check has no result; `unwatched` when no check concerns the box; `outside` for outside boxes.
 
+## The whole map, for agents
+
+`GET /map` returns every station at once, and so does the MCP server, which needs no running view:
+
+```sh
+node structure/view/mcp.mjs [ROOT]                                     # MCP over stdio
+node structure/view/mcp.mjs [ROOT] --print crete_map                   # one call, printed as JSON
+node structure/view/mcp.mjs [ROOT] --print crete_page --folder packages
+```
+
+The map lists `artifacts`, `inputs`, `deliverables`, the checker's `problems`, and `stations`: for each piece its
+`name`, `folder`, `kind` (as for a box, or `check`), `does`, `pure`, the artifacts it `consumes` and `produces`, the
+pieces it `uses` and `launches`, the outside `libraries` and `programs` it uses at runtime, a check's `guards` and
+`command`, its `checks` (itself and every check guarding it) with their last `result`, `at` and `stale`, a `status`
+as for a box, its `work` and `pins`, `unseen` when it declares computed loads, and `excused` when a dead-station
+exception covers it. `wires` lists every declared producer-to-consumer wire with whether the code confirms it.
+
+The MCP tools are `crete_map`, `crete_page` (`folder`, and `proposal` to lay a plan over it), `crete_proposals`,
+`crete_work`, `crete_check` (the checker's findings) and `crete_diff` (what `structure draft --diff` prints). Each call
+reads the table, the code and the stored results afresh. Nothing here changes the repository: code changes go through
+the gate and table changes need the owner.
+
+## Work under way
+
+Each station and box lists its `work`: the workspaces (`packages/workspace/workspace.mjs`, under
+`$CRETE_WORKSPACES/<repository>/`, default `$CRETE_HOME/workspaces`) whose branch changes a file it owns, measured
+from git, never claimed. Each entry has `name` (the branch), `files` (the station's files it changed against `main`,
+committed or not), `at` (when one last changed) and, when the gate's ledger in `<workspaces>/<repository>/.gate`
+holds a proposal for the branch's tip, `gate`: `state`, `reason` and `waiting` (not yet decided). `crete_work` lists
+every workspace with the stations it touches. The page draws it in purple above the box: ⚒ changing, ⏳ at the gate,
+✗ refused, ↻ `main` moved before it could land.
+
+## Proposals
+
+A proposal is a plan in `proposals/<name>.json` at the repository's root: `why` (the hypothesis), `checks` (check
+pieces that must pass for it to have worked) and `table`, a JSON merge patch (RFC 7386) of `structure.json` in its own
+schema: objects merge, lists replace, `null` removes. The patched table is validated and scanned like the table.
+
+`GET /proposals` and `crete_proposals` measure each one against the code: `items` (each new piece, built once a
+tracked file is its; each removal, done once none is; each newly linked pair of pieces, built once code in one uses the
+other), `checks` with their last results (`not measured` when absent or stale), and `problems`: the checker's findings
+against the patched table that it does not have against the table, apart from a new piece owning no files yet. Status
+is `invalid`, `not started`, `building`, `contradicted` (there are problems), `built`, `failed` (a named check did
+not pass) or `worked` (every named check passed on the current code).
+
+`GET /page?proposal=NAME` (and `crete_page` with `proposal`) is the page of the patched table: boxes it adds are
+`proposed` (with status `planned` while none of their files exist), boxes of pieces it removes are kept and marked
+`removed`, and each arrow lists in `proposed` the data names it adds. The page draws these in teal and red and lists
+the proposals in the side panel. Turning a proposal into the table is the owner's act, through the gate.
+
 ## Measured state
 
-The server runs a check's `command` only when its table row declares `safe: true`, one at a time, from the repository
-root, with a 30-minute limit. It runs every safe check with no result, and reruns one when its result becomes stale.
+Running a check runs the repository's own code, so the server runs none unless it was started with `--run-checks`;
+without it, pages show stored results only and every other check as not measured. The MCP server never runs a check.
+With `--run-checks`, the server runs a check's `command` only when its table row declares `safe: true`, one at a time,
+from the repository root, with a 30-minute limit. It runs every safe check with no result, and reruns one when its result becomes stale.
 A result is stale when the command changed, or when a commit since the result changed a file owned by the check or
 by a piece it guards. Unsafe checks are never run here and stay unmeasured. A failed result is not retried until it
 becomes stale.
