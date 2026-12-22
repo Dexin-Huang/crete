@@ -1,5 +1,5 @@
 import { posix as path } from 'node:path';
-import { parser } from '@lezer/rust';
+import { parseRust } from './rust-parse.mjs';
 import { parse } from 'smol-toml';
 import { rustPins } from './rust-pins.mjs';
 
@@ -473,7 +473,7 @@ function rustEdges(owners, file, text, entry) {
     add(computed(text.slice(absolute ? separator.from : id.from, end.to)), separator.from);
   }
 
-  const tree = parser.parse(text);
+  const tree = parseRust(text);
   let invalid = false;
   tree.iterate({
     enter(ref) {

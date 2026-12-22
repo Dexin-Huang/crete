@@ -323,7 +323,8 @@ export function createNodeReader({ root, folders = new Map(), pieces = {}, owner
         }
         if (!declaration && specifier.startsWith('node:')) { found.push({ kind: 'invalid', to: specifier, detail: 'not a Node built-in', ...(phase ? { phase } : {}) }); return; }
         if (specifier.startsWith('.')) {
-          const to = localTarget(file, specifier);
+          // A bundler's query (`./kit.glb?url`) says how to load the file, not which.
+          const to = localTarget(file, specifier.replace(/\?[^/]*$/, ''));
           const target = owner([...folders.values()].includes(to) ? to + '/' : to);
           if (options.noCrossPieceRelativeImports && target && target !== owner(file)) found.push({ kind: 'relative-import', to: target, detail: to, ...(phase ? { phase } : {}) });
           else found.push({ kind: 'import', to, detail: target ? to : specifier, ...(phase ? { phase } : {}) });
@@ -335,7 +336,10 @@ export function createNodeReader({ root, folders = new Map(), pieces = {}, owner
           found.push({ kind, to: kind === 'import' ? folders.get(target[0]) + '/' : target[0], detail: specifier, ...(phase ? { phase } : {}) });
         } else found.push({ kind: 'external', to: specifier, ...(phase ? { phase } : {}) });
       };
-      function launchTarget(target, executable = false, cwd = join(root, dirname(file))) {
+      // With no cwd, `./x` and `../x` are read beside the declaring file. A plain `a/x` is read there only when it is
+      // there: a process starts from the repository's root, and such a path is written from it.
+      const besideFile = target => /^\.\.?\//.test(target) || !target.includes('/') || texts.has(join(dirname(file), target));
+      function launchTarget(target, executable = false, cwd = join(root, besideFile(target) ? dirname(file) : '.')) {
         if (executable && !/[\\/]/.test(target)) {
           if (/\s/.test(target)) return false;
           found.push({ kind: 'external-program', to: target });

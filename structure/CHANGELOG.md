@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.4.1 (2026-12-21)
+
+- The Rust reader reads chained `if let` conditions and open-ended ranges in patterns,
+  which its grammar rejects. An exception that excused such a file is now stale: delete it.
+- A launched path written from the repository's root (`tests/run.ts`, no `cwd`) is read
+  from there when the declaring file's folder does not hold it.
+- A relative import with a bundler query (`./kit.glb?url`) is an import of the file itself.
+
 ## 1.4.0 (2026-12-21)
 
 - Clicking a box in the view, or a part listed in a folder's box, shows its API: every

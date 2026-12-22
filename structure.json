@@ -95,7 +95,8 @@
           {
             "piece": "structure-readers",
             "paths": [
-              "structure/readers/index.mjs"
+              "structure/readers/index.mjs",
+              "structure/readers/rust-parse.mjs"
             ]
           }
         ],

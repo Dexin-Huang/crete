@@ -1,5 +1,5 @@
 import { posix as path } from 'node:path';
-import { parser } from '@lezer/rust';
+import { parseRust } from './readers/rust-parse.mjs';
 import { parse } from 'smol-toml';
 import { matches } from './globs.mjs';
 
@@ -10,7 +10,7 @@ const NO_STD = ['no_std', 'cfg_attr(not(test),no_std)'];
 
 function sourceProblems(file, text, crateRoot) {
   const problems = [];
-  const tree = parser.parse(text);
+  const tree = parseRust(text);
   const at = node => `${file}:${text.slice(0, node.from).split('\n').length}`;
   let noStd = false, forbidUnsafe = false;
   tree.iterate({

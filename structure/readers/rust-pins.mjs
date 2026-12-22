@@ -1,5 +1,5 @@
 import { posix as path } from 'node:path';
-import { parser } from '@lezer/rust';
+import { parseRust } from './rust-parse.mjs';
 import { firstSentence, oneLine } from './says.mjs';
 
 const children = node => {
@@ -20,7 +20,7 @@ export function rustPins(index, inputs) {
     if (!texts.has(file) || (!body && ancestry.has(file))) return;
     const mod = { kind: 'module', crate, file, names, parent, items: new Map(), uses: [], attributeMacros: new Set() };
     modules.push(mod);
-    const tree = body ?? parser.parse(texts.get(file)).topNode;
+    const tree = body ?? parseRust(texts.get(file)).topNode;
     const base = body ? path.join(parent.base, names.at(-1)) : !parent || path.basename(file) === 'mod.rs' ? path.dirname(file) : file.slice(0, -3);
     mod.base = base;
     for (const wrapped of children(tree)) {
@@ -234,7 +234,7 @@ export function rustPins(index, inputs) {
   }
   for (const mod of modules.filter(m => m.root)) {
     exports(mod);
-    const tree = parser.parse(texts.get(mod.file)).topNode;
+    const tree = parseRust(texts.get(mod.file)).topNode;
     for (const node of children(tree)) {
       const marker = node.name === 'LineComment' && texts.get(mod.file).slice(node.from, node.to).match(/^\/\/!\s*does:\s*(.+?)\s*$/);
       if (marker) { does.set(mod.file, marker[1]); break; }

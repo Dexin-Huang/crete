@@ -465,3 +465,14 @@ test('a program started in cfg(test) code needs the test permission, not the run
   assert.deepEqual(launching(t, source, { runtime: ['git'], test: [] }), ['packages/a/src/lib.rs (test): external-program -> git']);
   assert.deepEqual(launching(t, source, { runtime: [], test: ['git'] }), []);
 });
+
+test('if-let chains and open-ended range patterns are read, and what follows them too; other broken Rust still fails', () => {
+  const read = fixture({ [src]: `fn f() {
+    if let Some(leg) = &c.leg && let Trip::Drop(store) = &mut leg.trip && let S { x, .. } = y { git() }
+    match p { (15.., 7..=12) => 5, Some(3..) | [4.., 5] => 6, 9.. if x => 7, 20.. => 8, _ => 1 };
+    std::process::Command::new("git");
+  }` });
+  assert.deepEqual(read(src), [{ kind: 'external-program', to: 'git' }]);
+  const broken = fixture({ [src]: 'fn f() { let = ; }' });
+  assert.deepEqual(broken(src), [{ kind: 'invalid', to: 'unparseable Rust' }]);
+});

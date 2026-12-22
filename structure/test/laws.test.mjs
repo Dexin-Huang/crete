@@ -217,3 +217,15 @@ test('a launch of an untracked script is reported; tracked files and folders are
   });
   assert.deepEqual(result.problems, ['packages/a/index.mjs (runtime): untracked -> packages/a/generated/out.mjs [launch]']);
 });
+
+test('a plain path with no cwd is read from the root unless the declaring folder holds it', t => {
+  const files = code("spawnSync('node', ['packages/b/run.mjs']); spawnSync('node', ['near/run.mjs']); spawnSync('node', ['./packages/b/run.mjs']);");
+  const { result } = fixture(t, { ...files, 'packages/b/run.mjs': '', 'packages/a/near/run.mjs': '' });
+  assert.deepEqual(result.edges.filter(edge => edge.kind === 'launch' || edge.kind === 'untracked').map(edge => [edge.kind, edge.target]),
+    [['launch', 'b'], ['untracked', 'packages/a/packages/b/run.mjs']]);
+});
+
+test('a relative import with a bundler query is an import of the file', t => {
+  const { result } = fixture(t, { ...code("import kit from '../b/kit.glb?url'; import gone from './gone.wasm?url';"), 'packages/b/kit.glb': '' });
+  assert.deepEqual(result.edges.map(edge => [edge.kind, edge.target]), [['import', 'b'], ['untracked', 'packages/a/gone.wasm']]);
+});

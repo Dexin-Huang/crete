@@ -5,8 +5,8 @@ It reports ownership, dependency, artifact-flow, liveness, and coverage findings
 and draws the same graph as Mermaid. It parses source without executing project
 code or the check commands in the table.
 
-Package version 1.4.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
-See [changes in 1.4.0](CHANGELOG.md).
+Package version 1.4.1. Schema version 1. Requires Node >=22.19 and Git. MIT license.
+See [changes in 1.4.1](CHANGELOG.md).
 
 ## Install and run
 
@@ -21,7 +21,7 @@ npm pack ./structure --pack-destination /tmp
 In the consuming project:
 
 ```sh
-npm install --save-dev --save-exact /tmp/crete-structure-1.4.0.tgz
+npm install --save-dev --save-exact /tmp/crete-structure-1.4.1.tgz
 npx --no-install structure check
 ```
 
@@ -348,9 +348,11 @@ are checked for `exec` and `execSync` as well as shell-enabled launches.
 Whitespace-containing strings never become paths.
 Shell `-c` bodies remain computed, including literal bodies.
 
-Relative targets resolve from a statically resolved `cwd`, or the declaring
-file's directory when no cwd is supplied. This is the checker's declaring-file
-convention, not a claim about an arbitrary caller's process working directory.
+Relative targets resolve from a statically resolved `cwd`. When no cwd is supplied,
+`./x`, `../x` and a bare name resolve from the declaring file's directory, and so does
+`a/x` when that directory holds it; otherwise `a/x` resolves from the scan root, where
+processes start. This is the checker's convention, not a claim about an arbitrary
+caller's process working directory.
 Relative cwd strings resolve from the scan root; file-URL cwd values are accepted.
 An unknown cwd makes only relative path targets computed. It does not obscure
 PATH programs or absolute targets. `env`, `stdio`, `encoding`, `input`,
@@ -392,7 +394,8 @@ The Rust reader claims `.rs` and `Cargo.toml`. It indexes tracked Cargo manifest
 workspace membership and dependencies, package/library names, local path
 references, patches, and replacements. Unresolved workspace/path dependencies
 and uncertain patch selection produce `computed`. Malformed manifests fail setup.
-Any Lezer error node adds an `invalid` finding. The reader continues through
+An `if let` chain and an open-ended range in a pattern, which Lezer Rust 1.0.3 rejects,
+are read by blanking the operator it stops at. Any other Lezer error node adds an `invalid` finding. The reader continues through
 the recovered tree and checks every recovered use, module, and include edge.
 Only an exact `invalid` exception can excuse that finding; `dynamic` cannot.
 
