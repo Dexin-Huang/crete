@@ -287,8 +287,8 @@ export function createNodeReader({ root, folders = new Map(), pieces = {}, owner
       for (const path of nestedModules) if (pieces[owner(path + '/')]?.node?.noNestedModules) throw new Error(`${path}: nested node_modules forbidden`);
       texts = new Map(manifests.map(({ file, text }) => [file, text]));
       trees = new Map(); values = new Map(); bindings = new Map(); origins = new Map(); activeOrigins = new Set();
-      signatures = nodePins(texts, owner, folders, pieces);
       entries = new Set();
+      const doors = new Set();
       function targets(value) {
         if (typeof value === 'string') return [value];
         if (!value || typeof value !== 'object') return [];
@@ -305,7 +305,12 @@ export function createNodeReader({ root, folders = new Map(), pieces = {}, owner
           const resolved = localTarget(file, target);
           if (texts.has(resolved) && owner(resolved) === id) entries.add(resolved);
         }
+        for (const target of [...paths, ...targets(exported)]) {
+          const resolved = localTarget(file, target);
+          if (texts.has(resolved) && owner(resolved) === id) doors.add(resolved);
+        }
       }
+      signatures = nodePins(texts, owner, folders, pieces, doors);
     },
     edges(file, text) {
       const found = [];

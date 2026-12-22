@@ -13,7 +13,7 @@ test('selftest covers each rule independently and preserves the caller table and
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'structure.json'), 'Do not read or rewrite this table.');
   writeFileSync(join(dir, 'caller-owned'), 'keep');
-  const result = spawnSync(process.execPath, [cli, 'selftest', '--json'], { cwd: dir, encoding: 'utf8', env: { ...process.env, TMPDIR: dir } });
+  const result = spawnSync(process.execPath, [cli, 'selftest', '--json'], { cwd: dir, encoding: 'utf8', env: { ...process.env, TMPDIR: dir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
   assert.equal(result.status, 0, result.stderr + result.stdout);
   const report = JSON.parse(result.stdout);
   for (const rule of ['parse failures', 'launch grammar', 'module bindings', 'program permissions', 'interpreters', 'launch declarations', 'declared dynamism', 'schema', 'version', 'ownership', 'tracked scope', 'symlinks', 'missing rows', 'dependencies', 'phases', 'closed flows', 'runtime liveness', 'guard validation', 'guard liveness', 'exceptions', 'reader coverage', 'diagram drift']) {

@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { scan } from '../scan.mjs';
 
+// Every git a test runs, here or in a child, ignores the developer's global and system configuration.
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' });
+
 export function fixture(t, files = {}, change = () => {}, readers) {
   const dir = mkdtempSync(join(tmpdir(), 'structure-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

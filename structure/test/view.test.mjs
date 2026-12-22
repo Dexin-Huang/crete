@@ -7,7 +7,7 @@ import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { fixture } from './fixtures.mjs';
-import { isStale, page, map } from '../view/state.mjs';
+import { api, isStale, map, page } from '../view/state.mjs';
 import { work, workByPiece } from '../view/work.mjs';
 import { measure, proposedPage } from '../view/proposals.mjs';
 import { scan } from '../scan.mjs';
@@ -56,12 +56,30 @@ test('a page shows the folder one step down, outside neighbours at the level whe
   assert.deepEqual([inner.outside, inner.own, inner.pieces, inner.stations], [true, true, ['kit'], 1]);
 });
 
+test('a folder unfolds in place: the folders one step below it are boxes naming it as their parent, wired to the rest of the page', t => {
+  const { table, result } = world(t);
+  const folded = page(table, result, '.');
+  assert.deepEqual(folded.boxes.map(item => [item.folder, item.parent, item.expanded]), [['packages', undefined, undefined], ['tests', undefined, undefined], ['tools', undefined, undefined]]);
+  assert.deepEqual(folded.arrows.filter(arrow => arrow.labels.includes('middle')).map(arrow => [arrow.from, arrow.to]), [['packages', 'tools']]);
+  const view = page(table, result, '.', { expand: ['packages'] });
+  assert.deepEqual(view.boxes.map(item => [item.folder, item.parent, item.expanded]), [['packages', undefined, true], ['packages/a', 'packages', undefined], ['packages/b', 'packages', undefined], ['tests', undefined, undefined], ['tools', undefined, undefined]]);
+  // The unfolded folder's own box stands for no piece here; its parts carry the wires, to each other and outward.
+  assert.deepEqual(view.boxes[0].pieces, []);
+  assert.deepEqual(view.arrows.filter(arrow => arrow.labels.includes('middle')).map(arrow => [arrow.from, arrow.to]).sort(), [['packages/a', 'packages/b'], ['packages/a', 'tools']]);
+  assert.deepEqual(view.boxes.find(item => item.folder === 'packages/a').ins, ['input']);
+  // Unfolding goes as deep as the folders named, and a folder with nothing below it stays as it is.
+  const deep = page(table, result, '.', { expand: ['tools', 'tools/deep'] }).boxes.filter(item => item.folder.startsWith('tools'));
+  assert.deepEqual(deep.map(item => [item.folder, item.parent, item.expanded]), [['tools', undefined, true], ['tools/deep', 'tools', true], ['tools/deep/x', 'tools/deep', undefined]]);
+  assert.deepEqual(page(table, result, 'packages', { expand: ['packages/a'] }), page(table, result, 'packages'));
+});
+
 test('a block shows what it does; a folder counts its pure Rust blocks, checks excluded', t => {
   const { table, result } = world(t);
   const rust = { readers: ['rust'], pure: true };
   const marked = { ...table, pieces: { ...table.pieces, a: { ...table.pieces.a, ...rust, does: 'turns input into middle' }, b: { ...table.pieces.b, readers: ['rust'] }, unit: { ...table.pieces.unit, readers: ['rust'] } } };
   const top = page(marked, result, '.').boxes.find(item => item.folder === 'packages');
   assert.deepEqual([top.rust, top.pure, top.does], [2, 1, undefined]);
+  assert.deepEqual(top.parts, [{ name: 'a', does: 'turns input into middle' }, { name: 'b', does: undefined }]);
   const a = page(marked, result, 'packages').boxes.find(item => item.folder === 'packages/a');
   assert.deepEqual([a.rust, a.pure, a.does], [1, 1, 'turns input into middle']);
 });
@@ -92,7 +110,11 @@ test('an arrow is confirmed when the consumer\'s public functions take the produ
   assert.deepEqual(view.arrows.find(arrow => arrow.from === 'packages/a').confirmed, ['middle']);
   const a = view.boxes.find(box => box.folder === 'packages/a');
   assert.equal(a.does, 'makes the middle');
-  assert.deepEqual(a.pins, [{ file: 'packages/a/index.ts', fn: 'make', takes: [], gives: ['a::Middle'] }]);
+  assert.equal(a.piece, 'a');
+  const sheet = api(takes.table, takes.result, 'a');
+  assert.equal(sheet.does, 'makes the middle');
+  assert.deepEqual(sheet.functions, [{ file: 'packages/a/index.ts', fn: 'make', signature: '() → Middle', takes: [], gives: ['a::Middle'] }]);
+  assert.throws(() => api(takes.table, takes.result, 'absent'), /no piece named absent/);
   assert.equal(map(takes.table, takes.result).wires.find(wire => wire.from === 'a' && wire.to === 'b').confirmed, true);
   // Importing the producer is not enough: no public function of b takes its type.
   const imports = confirmedBy("import { make } from '../a/index.ts';\nexport function total(): number { return make().n; }\n");
@@ -106,6 +128,36 @@ test('a check result goes stale when its command or a file of the check or a gua
   assert.equal(isStale(table, 'unit', result, ['packages/a/index.mjs']), true);
   assert.equal(isStale(table, 'unit', result, ['tests/run.mjs']), true);
   assert.equal(isStale(table, 'unit', { command: 'exit 1' }, []), true);
+});
+
+test('a piece\'s own check is one of its box\'s checks: unmeasured, passed after a safe run, stale after a commit to the piece', async t => {
+  const { dir, table, result } = world(t, { unit: { guards: ['b'], command: 'exit 0' } });
+  table.pieces.a.check = { command: 'echo own', safe: true };
+  const before = page(table, result, 'packages').boxes.find(box => box.folder === 'packages/a');
+  assert.deepEqual([before.status, before.checks], ['unmeasured', [{ name: 'a', safe: true, running: false }]]);
+  assert.equal(isStale(table, 'a', { command: 'echo own' }, ['packages/b/index.mjs', 'tests/run.mjs']), false);
+  assert.equal(isStale(table, 'a', { command: 'echo own' }, ['packages/a/index.mjs']), true);
+  assert.equal(isStale(table, 'a', { command: 'echo old' }, []), true);
+  writeFileSync(join(dir, 'structure.json'), JSON.stringify(table));
+  const git = (...args) => assert.equal(spawnSync('git', ['-C', dir, ...args]).status, 0);
+  const save = message => { git('add', '--', '.'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', message); };
+  save('start');
+  await t.test('the server runs it when safe', async run => {
+    const address = await serve(run, dir, ['--run-checks']);
+    let a;
+    for (let tries = 0; tries < 100 && !a?.checks[0].result; tries++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      a = (await (await fetch(`${address}page?folder=packages`)).json()).boxes.find(box => box.folder === 'packages/a');
+    }
+    assert.deepEqual([a.status, a.checks.map(check => [check.name, check.result, check.stale])], ['passed', [['a', 'passed', false]]]);
+    const station = (await (await fetch(`${address}map`)).json()).stations.find(item => item.name === 'a');
+    assert.deepEqual([station.kind === 'check', station.status, station.checks.map(check => check.name)], [false, 'passed', ['a']]);
+  });
+  writeFileSync(join(dir, 'packages/a/index.mjs'), 'export const changed = 1;\n');
+  save('change a');
+  const replies = session(dir, [{ method: 'tools/call', params: { name: 'crete_page', arguments: { folder: 'packages' } } }]);
+  const a = JSON.parse(replies[0].result.content[0].text).boxes.find(box => box.folder === 'packages/a');
+  assert.deepEqual(a.checks.map(check => [check.name, check.result, check.stale]), [['a', 'passed', true]]);
 });
 
 test('work under way is measured from the workspaces: the files each changed, their boxes, and what the gate did', t => {
@@ -176,6 +228,7 @@ test('a proposal is measured against the code: not started, contradicted where t
   assert.equal(statusOf(said, { results: { unit: { result: 'passed', at: 1 } } }).status, 'worked');
   assert.equal(statusOf(said, { results: { unit: { result: 'passed', at: 1 } }, stale: new Set(['unit']) }).status, 'built');
   assert.equal(statusOf({ ...said, extra: 1 }).status, 'invalid');
+  assert.deepEqual(statusOf({ why: 'nothing to build' }).problems, ['table must be an object: a JSON merge patch of structure.json']);
 
   const view = proposedPage(dir, table, scan(dir, table), said, 'packages');
   assert.deepEqual(view.boxes.filter(box => box.proposed).map(box => box.folder), ['packages/c']);
@@ -235,7 +288,7 @@ test('the view server runs only checks the table marks safe and keeps their resu
     { method: 'tools/list' }, { method: 'tools/call', params: { name: 'crete_map' } }, { method: 'no/such' },
   ]);
   assert.equal(replies[0].result.serverInfo.name, 'crete');
-  assert.deepEqual(replies[2].result.tools.map(tool => tool.name), ['crete_map', 'crete_page', 'crete_proposals', 'crete_work', 'crete_check', 'crete_diff']);
+  assert.deepEqual(replies[2].result.tools.map(tool => tool.name), ['crete_map', 'crete_page', 'crete_api', 'crete_proposals', 'crete_work', 'crete_check', 'crete_diff']);
   const stations = Object.fromEntries(JSON.parse(replies[3].result.content[0].text).stations.map(station => [station.name, station]));
   assert.deepEqual([stations.a.status, stations.a.checks[0].result, stations.b.status], ['failed', 'failed', 'unmeasured']);
   assert.deepEqual(stations.a.produces, ['middle']);

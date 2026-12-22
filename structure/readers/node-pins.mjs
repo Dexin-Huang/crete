@@ -1,16 +1,41 @@
 import { posix as path } from 'node:path';
 import ts from 'typescript';
 import nodePlatform from './node-platform.json' with { type: 'json' };
+import { firstSentence, oneLine } from './says.mjs';
 
 const typed = file => /\.(?:[cm]?ts|tsx)$/.test(file);
 const code = file => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(file);
 const defaultLib = ts.getDefaultLibFilePath({ target: ts.ScriptTarget.Latest });
 const platformFile = file => path.dirname(file) === path.dirname(defaultLib) && /^lib\..*\.d\.ts$/.test(path.basename(file));
 
-export function nodePins(texts, owner, folders, pieces) {
+// TypeScript's own library files never change: parsed once, shared by every scan of this process.
+const platformTrees = new Map();
+
+// What the comment directly above a declaration says: its JSDoc, or a run of `//` lines.
+function saysOf(declaration) {
+  let node = declaration;
+  // Only the declaration that names the function: a comment above an enclosing function is not about it.
+  while ([ts.SyntaxKind.VariableDeclaration, ts.SyntaxKind.VariableDeclarationList, ts.SyntaxKind.VariableStatement, ts.SyntaxKind.PropertyAssignment, ts.SyntaxKind.ExportAssignment].includes(node.parent.kind)) node = node.parent;
+  const text = node.getSourceFile().text;
+  let next = node.getStart();
+  const lines = [];
+  for (const { pos, end, kind } of (ts.getLeadingCommentRanges(text, node.getFullStart()) ?? []).reverse()) {
+    if (/\n\s*\n/.test(text.slice(end, next))) break;
+    const comment = text.slice(pos, end);
+    if (kind === ts.SyntaxKind.MultiLineCommentTrivia) {
+      if (!lines.length && comment.startsWith('/**')) return firstSentence(comment.slice(3, -2).split('\n').map(line => line.replace(/^\s*\*/, '')));
+      break;
+    }
+    lines.unshift(comment.slice(2));
+    next = pos;
+  }
+  return firstSentence(lines);
+}
+
+// `doors` are the files a package's manifest exports. In a piece that has one, a function no door exports is `inner`.
+export function nodePins(texts, owner, folders, pieces, doors) {
   const files = [...texts.keys()].filter(code);
   const pins = new Map(), definitions = new Map();
-  if (!files.some(typed)) return { pins, definitions };
   const trees = new Map(files.map(file => [file, ts.createSourceFile(file, texts.get(file), ts.ScriptTarget.Latest, true)]));
   const readFile = file => texts.get(file) ?? (platformFile(file) ? ts.sys.readFile(file) : undefined);
   function target(file) {
@@ -39,11 +64,12 @@ export function nodePins(texts, owner, folders, pieces) {
   }
   const host = {
     getSourceFile(file) {
-      if (!trees.has(file)) {
+      const known = platformFile(file) ? platformTrees : trees;
+      if (!known.has(file)) {
         const text = readFile(file);
-        if (text !== undefined) trees.set(file, ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+        if (text !== undefined) known.set(file, ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
       }
-      return trees.get(file);
+      return known.get(file);
     },
     getDefaultLibFileName: () => defaultLib,
     writeFile() {},
@@ -92,9 +118,17 @@ export function nodePins(texts, owner, folders, pieces) {
     }
     return typeof type === 'string' ? `builtin:${type}` : undefined;
   }
+  const opened = new Set([...doors].map(owner)), seen = new Map();
   function emit(file, fn, signature, className) {
     const declaration = signature.getDeclaration();
     if (!declaration) return;
+    // A function exported again by another file of its piece is one pin.
+    const piece = owner(file);
+    if (!seen.has(piece)) seen.set(piece, new Set());
+    if (seen.get(piece).has(declaration)) return;
+    seen.get(piece).add(declaration);
+    // JavaScript states a type only in JSDoc; nothing is guessed for the rest.
+    const stated = typed(declaration.getSourceFile().fileName);
     const unresolved = new Set();
     const uncertain = name => unresolved.add(name);
     function named(symbol) {
@@ -162,13 +196,17 @@ export function nodePins(texts, owner, folders, pieces) {
     const takes = signature.parameters.flatMap(parameter => {
       if (parameter.name === 'this') return [];
       const node = parameter.valueDeclaration;
+      if (!stated) return syntax(node && ts.getJSDocType(node));
       return node?.type ? syntax(node.type) : inferred(checker.getTypeOfSymbolAtLocation(parameter, node ?? declaration));
     });
-    const gives = declaration.type ? syntax(declaration.type) : inferred(signature.getReturnType());
+    const gives = !stated ? syntax(ts.getJSDocReturnType(declaration)) : declaration.type ? syntax(declaration.type) : inferred(signature.getReturnType());
+    const inputs = (declaration.parameters ?? []).filter(node => node.name.getText() !== 'this').map(node => node.getText()).join(', ');
+    const output = declaration.type?.getText() ?? (stated ? checker.typeToString(signature.getReturnType()) : ts.getJSDocReturnType(declaration)?.getText());
+    const says = saysOf(declaration);
     if (!pins.has(file)) pins.set(file, []);
-    pins.get(file).push({ fn, takes: [...new Set(takes)], gives: [...new Set(gives)], ...(className ? { owner: className } : {}), ...(unresolved.size ? { unresolved: [...unresolved] } : {}) });
+    pins.get(file).push({ fn, signature: oneLine(`(${inputs})${output ? ` → ${output}` : ''}`), ...(says ? { says } : {}), ...(opened.has(piece) && !doors.has(file) ? { inner: true } : {}), takes: [...new Set(takes)], gives: [...new Set(gives)], ...(className ? { owner: className } : {}), ...(unresolved.size ? { unresolved: [...unresolved] } : {}) });
   }
-  for (const file of files.filter(typed)) {
+  for (const file of files.sort((a, b) => doors.has(b) - doors.has(a))) {
     const source = program.getSourceFile(file);
     const module = checker.getSymbolAtLocation(source);
     if (!module) continue;

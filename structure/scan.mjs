@@ -112,8 +112,11 @@ export function scan(root, table, registered) {
       }
     }
   }
-  const uniquePins = [...new Map(pins.map(pin => [JSON.stringify(pin), pin])).values()];
   const unique = [...new Map(edges.map(edge => [JSON.stringify(edge), edge])).values()];
+  // A file another piece imports at runtime is a door too, whatever its package exports.
+  const opened = new Set(unique.filter(edge => edge.kind === 'import' && edge.phase === 'runtime').map(edge => edge.detail));
+  for (const pin of pins) if (opened.has(pin.file)) delete pin.inner;
+  const uniquePins = [...new Map(pins.map(pin => [JSON.stringify(pin), pin])).values()];
   const used = new Set(), dynamic = new Set();
   function allowed(edge) {
     const row = table.pieces[edge.from];

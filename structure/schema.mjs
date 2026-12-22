@@ -6,6 +6,8 @@ const KINDS = ['import', 'launch', 'external', 'external-program', 'computed', '
 
 const CHECK_KINDS = ['check', 'harness', 'verification'];
 export const isCheck = row => CHECK_KINDS.includes(row.kind);
+// The check a row carries, if any: a check row's own command, or the `check` a runtime row declares for itself.
+export const checkOf = row => isCheck(row) ? { command: row.command, safe: row.safe === true } : row.check && { command: row.check.command, safe: row.check.safe === true };
 export function validateTable(table) {
   const problems = [];
   const bad = (at, message) => problems.push(`${at}: ${message}`);
@@ -54,7 +56,7 @@ export function validateTable(table) {
   }
   if (record(table.pieces, 'pieces')) for (const [name, row] of Object.entries(table.pieces)) {
     string(name, 'piece name');
-    if (!record(row, name, ['paths', 'kind', 'does', 'pure', 'consumes', 'produces', 'imports', 'launches', 'external', 'testPaths', 'testOnly', 'node', 'guards', 'command', 'safe', 'readers', 'meta', 'dynamic'])) continue;
+    if (!record(row, name, ['paths', 'kind', 'does', 'pure', 'consumes', 'produces', 'imports', 'launches', 'external', 'testPaths', 'testOnly', 'node', 'guards', 'command', 'safe', 'check', 'readers', 'meta', 'dynamic'])) continue;
     if ('does' in row && (typeof row.does !== 'string' || !row.does.trim() || /[\r\n]/.test(row.does))) bad(`${name}.does`, 'expected one line saying what the block turns its inputs into');
     if ('pure' in row) {
       boolean(row.pure, `${name}.pure`);
@@ -83,6 +85,14 @@ export function validateTable(table) {
       string(row.command, `${name}.command`);
       if ('safe' in row) boolean(row.safe, `${name}.safe`);
     } else for (const field of ['guards', 'command', 'safe']) if (field in row) bad(name, `${field} is only allowed on check-kind pieces`);
+    if ('check' in row) {
+      if (row.kind !== 'runtime' || row.testOnly) bad(`${name}.check`, 'only runtime blocks that are not testOnly can declare their own check');
+      if (record(row.check, `${name}.check`, ['command', 'safe'])) {
+        const { command } = row.check;
+        if (typeof command !== 'string' || !command.trim() || /[\r\n]/.test(command)) bad(`${name}.check.command`, 'expected a non-empty single-line string');
+        if ('safe' in row.check) boolean(row.check.safe, `${name}.check.safe`);
+      }
+    }
     if ('meta' in row) record(row.meta, `${name}.meta`);
     if (!('node' in row) || !record(row.node, `${name}.node`, ['names', 'builtins', 'noNestedModules', 'exactPackageImports', 'noCrossPieceRelativeImports', 'lexicalLoads', 'forbiddenText', 'manifest'])) continue;
     const node = row.node;

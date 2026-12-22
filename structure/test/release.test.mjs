@@ -124,6 +124,27 @@ for (const field of ['guards', 'command']) test(`v1.1: schema rejects runtime ${
   assert.deepEqual(validateTable(table), [`a: ${field} is only allowed on check-kind pieces`]);
 });
 
+test('schema accepts a runtime row\'s own check', t => {
+  const { table } = fixture(t);
+  table.pieces.a.check = { command: 'node --test packages/a', safe: true };
+  table.pieces.b.check = { command: 'node --test packages/b' };
+  assert.deepEqual(validateTable(table), []);
+});
+
+for (const [label, mutate, expected] of [
+  ['on a check row', table => { table.pieces.c = { ...table.pieces.b, paths: ['checks/**'], kind: 'check', guards: ['a'], command: 'exit 0', check: { command: 'exit 0' } }; }, 'c.check: only runtime blocks that are not testOnly can declare their own check'],
+  ['on a testOnly row', table => { table.pieces.a.testOnly = true; table.pieces.a.check = { command: 'exit 0' }; }, 'a.check: only runtime blocks that are not testOnly can declare their own check'],
+  ['with an empty command', table => { table.pieces.a.check = { command: ' ' }; }, 'a.check.command: expected a non-empty single-line string'],
+  ['with a multi-line command', table => { table.pieces.a.check = { command: 'exit 0\nexit 1' }; }, 'a.check.command: expected a non-empty single-line string'],
+  ['with a non-boolean safe', table => { table.pieces.a.check = { command: 'exit 0', safe: 'yes' }; }, 'a.check.safe: expected a boolean'],
+  ['with an unknown field', table => { table.pieces.a.check = { command: 'exit 0', when: 'push' }; }, 'a.check: unknown field when'],
+  ['that is not a map', table => { table.pieces.a.check = 'exit 0'; }, 'a.check: expected a map'],
+]) test(`schema rejects an own check ${label}`, t => {
+  const { table } = fixture(t);
+  mutate(table);
+  assert.deepEqual(validateTable(table), [expected]);
+});
+
 test('v1.1: package aliases have one owner', t => {
   const { table } = fixture(t);
   table.pieces.a.node = { names: ['@shared/pkg'] };

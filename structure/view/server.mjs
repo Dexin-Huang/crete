@@ -10,8 +10,8 @@ import { createServer } from 'node:http';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { scan } from '../scan.mjs';
-import { validateTable } from '../schema.mjs';
-import { isStale, page, map } from './state.mjs';
+import { checkOf, validateTable } from '../schema.mjs';
+import { api, isStale, page, map } from './state.mjs';
 import { git as gitIn, storeOf, changedSince as changedIn } from './results.mjs';
 import { work as workIn, workByPiece } from './work.mjs';
 import { readProposals, measure, proposedPage } from './proposals.mjs';
@@ -53,7 +53,7 @@ function refresh() {
   const problems = validateTable(next);
   if (problems.length) { console.error(`structure.json is invalid; keeping the last view:\n${problems.join('\n')}`); tableStamp = nowStamp; return; }
   [table, inventory, head, tableStamp] = [next, scan(root, next), nowHead, nowStamp];
-  for (const [name, row] of Object.entries(table.pieces)) if (row.command) results[name] ? judge(name) : enqueue(name);
+  for (const [name, row] of Object.entries(table.pieces)) if (checkOf(row)) results[name] ? judge(name) : enqueue(name);
   workStamp = undefined;
   watchWork();
   notify();
@@ -61,7 +61,7 @@ function refresh() {
 }
 
 function enqueue(name) {
-  if (runsChecks && table.pieces[name].safe === true && !running.has(name) && !queue.includes(name)) queue.push(name);
+  if (runsChecks && checkOf(table.pieces[name]).safe && !running.has(name) && !queue.includes(name)) queue.push(name);
 }
 
 function judge(name) {
@@ -74,12 +74,12 @@ function judge(name) {
 function runNext() {
   if (running.size || !queue.length) return;
   const name = queue.shift();
-  const row = table.pieces[name];
-  if (row?.safe !== true) return runNext();
+  const check = table.pieces[name] && checkOf(table.pieces[name]);
+  if (check?.safe !== true) return runNext();
   running.add(name);
   notify();
   const at = Date.now(), commit = head;
-  const child = spawn('/bin/sh', ['-c', row.command], { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn('/bin/sh', ['-c', check.command], { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let tail = '', timedOut = false;
   const keep = chunk => { tail = (tail + chunk).slice(-TAIL); };
   child.stdout.on('data', keep);
@@ -88,7 +88,7 @@ function runNext() {
   child.on('close', code => {
     clearTimeout(timer);
     running.delete(name);
-    results[name] = { command: row.command, result: timedOut ? 'timeout' : code === 0 ? 'passed' : 'failed', exitCode: code, at, durationMs: Date.now() - at, head: commit, tail };
+    results[name] = { command: check.command, result: timedOut ? 'timeout' : code === 0 ? 'passed' : 'failed', exitCode: code, at, durationMs: Date.now() - at, head: commit, tail };
     judge(name);
     save();
     notify();
@@ -118,13 +118,23 @@ const server = createServer((request, response) => {
   }
   if (url.pathname === '/page') {
     try {
-      const folder = url.searchParams.get('folder') ?? '.', state = { results, stale, running, work };
+      const folder = url.searchParams.get('folder') ?? '.', state = { results, stale, running, work, expand: (url.searchParams.get('expand') ?? '').split(',').filter(Boolean) };
       const name = url.searchParams.get('proposal'), proposal = name && readProposals(root).find(item => item.name === name);
       if (name && !proposal?.proposal) throw new Error(`no readable proposal ${name}`);
       const shown = proposal ? { proposal: { name, ...proposals().find(item => item.name === name) }, ...proposedPage(root, table, inventory, proposal.proposal, folder, state) } : page(table, inventory, folder, state);
       const body = { repo: basename(root), head, runsChecks, proposals: proposals().map(({ name, status }) => ({ name, status })), ...shown };
       response.writeHead(200, { 'content-type': 'application/json' });
       return response.end(JSON.stringify(body));
+    } catch (error) {
+      response.writeHead(404, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ error: error.message }));
+    }
+  }
+  if (url.pathname === '/api') {
+    try {
+      const body = JSON.stringify(api(table, inventory, url.searchParams.get('piece')));
+      response.writeHead(200, { 'content-type': 'application/json' });
+      return response.end(body);
     } catch (error) {
       response.writeHead(404, { 'content-type': 'application/json' });
       return response.end(JSON.stringify({ error: error.message }));

@@ -65,6 +65,76 @@ for (const [label, files, expected] of [
 	assert.ok(reply.decision.checks.every(c => c.required && c.result === "passed"));
 });
 
+// Pieces a and b each with their own check, beside the guarding stations.
+const owned = () => {
+	const graph = table();
+	graph.pieces.a.check = { command: "test -f a/value && echo a-own", safe: true };
+	graph.pieces.b.check = { command: "test -f b/value && echo b-own" };
+	return graph;
+};
+
+for (const [label, files, expected] of [
+	["one piece", { "a/value": "changed" }, ["graph-ran", "a-own", "a-ran", "shared-ran"]],
+	["two pieces", { "a/value": "changed", "b/value": "changed" }, ["graph-ran", "a-own", "b-own", "a-ran", "b-ran", "shared-ran"]],
+	["no piece", { "checks/a/new": "changed" }, ["graph-ran"]],
+]) test(`a touched piece's own check runs for ${label}`, async t => {
+	const state = governed(t, owned());
+	const gate = await open(t, state);
+	const reply = await land(gate, proposal(state, { candidate: commit(state, state.base, files) }));
+	assert.equal(reply.state, "landed", reply.decision?.reason);
+	assert.deepEqual(gate.results("proposal-1").map(r => r.output.trim()), expected);
+	assert.ok(reply.decision.checks.every(c => c.required && c.result === "passed"));
+});
+
+test("a failing own check blocks landing", async t => {
+	const graph = owned();
+	graph.pieces.b.check.command = "echo broken-b; exit 5";
+	const state = governed(t, graph);
+	const gate = await open(t, state);
+	const reply = await land(gate, proposal(state, { candidate: commit(state, state.base, { "b/value": "change" }) }));
+	assert.equal(reply.state, "rejected");
+	assert.deepEqual(reply.decision.checks.find(c => c.name === "structure-2"), { name: "structure-2", result: "failed", required: true });
+	assert.equal(readMain(state), state.base);
+});
+
+test("deletion and a rename between owners run both pieces' own checks", async t => {
+	const state = governed(t, owned());
+	const gate = await open(t, state);
+	const reply = await land(gate, proposal(state, { candidate: commit(state, state.base, { "a/value": null, "b/moved": "a" }) }));
+	assert.equal(reply.state, "rejected", "A's own check detects the removed required file");
+	assert.deepEqual(reply.decision.checks.map(c => c.name), ["structure", "structure-1", "structure-2", "structure-4", "structure-5", "structure-6"]);
+	assert.equal(reply.decision.checks.find(c => c.name === "structure-1").result, "failed");
+});
+
+for (const [label, mutate, expected] of [
+	["edits", graph => { graph.pieces.a.check.command = "echo candidate-own"; }, ["graph-ran", "a-own", "a-ran", "shared-ran", "candidate-own"]],
+	["removes", graph => { delete graph.pieces.a.check; }, ["graph-ran", "a-own", "a-ran", "shared-ran"]],
+]) test(`a candidate that ${label} its own check is still judged by the base's`, async t => {
+	const state = governed(t, owned());
+	const hash = join(state.root, "operator-hash");
+	writeFileSync(hash, hashToken("token"));
+	const gate = await open(t, state, { operatorTokenHashFile: hash });
+	const graph = owned();
+	mutate(graph);
+	const candidate = commit(state, state.base, { "structure.json": JSON.stringify(graph), "a/value": "changed" });
+	assert.match(gate.submit(proposal(state, { candidate })).decision.reason, /this changes the rules/);
+	assert.equal(gate.submitRuleChange(proposal(state, { n: 2, candidate }), "token").state, "received");
+	await gate.run();
+	assert.equal(gate.reply("proposal-2").state, "landed");
+	assert.deepEqual(gate.results("proposal-2").map(r => r.output.trim()), expected);
+});
+
+test("structureChecks.kinds does not switch own checks off", () => {
+	const parsed = parseRulebook(JSON.stringify({ version: 1, checks: [], structureChecks: { check: "graph", timeoutMs: 20_000, kinds: ["check"] } }));
+	const derived = deriveStructureChecks(parsed.value, JSON.stringify(owned()), [{ path: "a/value" }]);
+	assert.ok(derived.ok, derived.error);
+	assert.deepEqual(derived.value.checks.map(c => [c.name, c.run[2]]), [
+		["structure", "test -f structure.json && echo graph-ran"],
+		["structure-1", "test -f a/value && echo a-own"],
+		["structure-6", "echo shared-ran"],
+	]);
+});
+
 test("structureChecks.kinds limits the derived stations to those kinds", () => {
 	const parsed = parseRulebook(JSON.stringify({ version: 1, checks: [], structureChecks: { check: "graph", timeoutMs: 20_000, kinds: ["check"] } }));
 	assert.ok(parsed.ok, parsed.error);
@@ -151,6 +221,8 @@ for (const [mutate, expected] of [
 	[graph => { graph.pieces.graph.guards = ["missing"]; }, /invalid guards/],
 	[graph => { graph.pieces.b.paths = ["a/**"]; }, /found 2/],
 	[graph => { delete graph.pieces.graph; }, /expected the structure-check station/],
+	[graph => { graph.pieces.a.check = { command: " " }; }, /non-empty check command/],
+	[graph => { graph.pieces["a-guard"].check = { command: "exit 0" }; }, /only runtime pieces that are not testOnly/],
 ]) test("invalid base structure blocks a proposal", async t => {
 	const graph = table();
 	mutate(graph);

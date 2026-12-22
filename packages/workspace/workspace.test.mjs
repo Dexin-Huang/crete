@@ -1,13 +1,17 @@
 // packages/workspace/workspace.mjs on a throwaway repository: the repository never shows a worktree or a job branch, landing and
 // dropping leave no workspace behind, and neither loses work.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+// Every git this test runs, itself or through workspace.mjs, ignores the developer's global and system configuration.
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" });
 
 const script = fileURLToPath(new URL("./workspace.mjs", import.meta.url));
 const git = (dir, ...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -22,7 +26,8 @@ function world() {
 	const commit = (dir, file) => {
 		writeFileSync(join(dir, file), `${file}\n`);
 		git(dir, "add", file);
-		git(dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", file);
+		// Tests move main by hand to stand for another landing, so past the hook that refuses it.
+		git(dir, "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", file);
 		return git(dir, "rev-parse", "HEAD");
 	};
 	commit(repo, "base.txt");
@@ -175,6 +180,118 @@ test("a branch that does not contain main is refused until main is pulled in: th
 	git(dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "pull", "-q", "--no-rebase", "--no-edit", "origin", "main");
 	assert.equal(run("land", "three", ...passes).status, 0);
 	assert.ok(existsSync(join(repo, "work.txt")) && existsSync(join(repo, "elsewhere.txt")) && single());
+	assert.ok(!existsSync(dir));
+});
+
+/** A governed repository with a table: pieces a and b, each with a check of its own that says it ran. */
+function pieces() {
+	const made = world();
+	const { top, repo, commit } = made;
+	for (const dir of [".crete", "a", "b", "checks/graph"]) mkdirSync(join(repo, dir), { recursive: true });
+	const table = { pieces: {
+		a: { kind: "runtime", paths: ["a/**"], check: { command: "echo a-own" } },
+		b: { kind: "runtime", paths: ["b/**"], check: { command: "echo b-own" } },
+		graph: { kind: "check", paths: ["checks/graph/**"], guards: ["a", "b"], command: "test -f structure.json" },
+	} };
+	writeFileSync(join(repo, "structure.json"), JSON.stringify(table));
+	writeFileSync(join(repo, ".crete/rulebook.json"), JSON.stringify({ version: 1, checks: [], structureChecks: { check: "graph", timeoutMs: 60000 } }));
+	writeFileSync(join(repo, "checks/graph/keep"), "");
+	git(repo, "add", "structure.json", ".crete", "checks");
+	commit(repo, "a/value");
+	commit(repo, "b/value");
+	const hash = join(top, "operator.sha256");
+	writeFileSync(hash, createHash("sha256").update("the-owner", "utf8").digest("hex"));
+	const env = { ...process.env, CRETE_WORKSPACES: undefined, CRETE_HOME: top, CRETE_OWNER_KEY_COMMAND: undefined, CRETE_OPERATOR_HASH: hash, GATE_OPERATOR_TOKEN: "the-owner" };
+	const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: repo, encoding: "utf8", env });
+	/** The own checks the gate ran for the latest proposal, by their output. */
+	const ownChecks = () => {
+		const audit = spawnSync(process.execPath, [fileURLToPath(import.meta.resolve("@crete/gate/cli")), "audit", "--dir", join(top, "workspaces/thing/.gate")], { encoding: "utf8" }).stdout;
+		const rows = audit.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+		return [...new Set(JSON.stringify(rows.filter((row) => row.proposalId === rows.at(-1).proposalId)).match(/[ab]-own/g))].sort();
+	};
+	return { ...made, run, env, ownChecks, ledger: join(top, "workspaces/thing/.gate") };
+}
+
+test("main moved on in another piece: land merges it in, the gate checks the merge, and only the touched piece's check runs", () => {
+	const { repo, run, add, commit, single, ownChecks } = pieces();
+	const dir = add("in-a");
+	commit(dir, "a/work");
+	const moved = commit(repo, "b/elsewhere");
+	const landed = run("land", "in-a");
+	assert.equal(landed.status, 0, landed.stderr);
+	assert.deepEqual(git(repo, "rev-list", "--parents", "-1", "main").split(" ").length, 3, "main is the merge of the two");
+	assert.equal(git(repo, "rev-parse", "main^1^"), git(repo, "rev-parse", `${moved}^`), "the branch's own commit is kept as it was");
+	assert.equal(git(repo, "rev-parse", "main^2"), moved);
+	assert.ok(existsSync(join(repo, "a/work")) && existsSync(join(repo, "b/elsewhere")) && single());
+	assert.ok(!existsSync(dir));
+	assert.deepEqual(ownChecks(), ["a-own"]);
+	// The map keeps the own check's result under its piece's name.
+	const stored = JSON.parse(readFileSync(join(repo, ".git/crete/checks.json"), "utf8"));
+	assert.deepEqual([stored.a?.command, stored.a?.result, stored.b], ["echo a-own", "passed", undefined]);
+});
+
+test("main moved on in the same piece, or the table changed on both sides: land refuses, names it, and leaves the branch as it was", () => {
+	const { repo, run, add, commit } = pieces();
+	const dir = add("in-a");
+	const tip = commit(dir, "a/work");
+	const moved = commit(repo, "a/elsewhere");
+	const refused = run("land", "in-a");
+	assert.equal(refused.status, 1);
+	assert.match(refused.stderr, /in-a and main both changed a: /);
+	assert.equal(git(dir, "rev-parse", "HEAD"), tip);
+	assert.equal(git(repo, "rev-parse", "main"), moved);
+
+	const rules = add("rules");
+	const table = JSON.parse(git(repo, "show", "main:structure.json"));
+	for (const [where, name] of [[rules, "c"], [repo, "d"]]) {
+		mkdirSync(join(where, name));
+		writeFileSync(join(where, "structure.json"), JSON.stringify({ pieces: { ...table.pieces, [name]: { kind: "runtime", paths: [`${name}/**`] } } }));
+		git(where, "add", "structure.json");
+		commit(where, `${name}/value`);
+	}
+	const both = run("land", "rules", "--owner");
+	assert.equal(both.status, 1);
+	assert.match(both.stderr, /rules and main both changed structure\.json: /);
+	assert.ok(existsSync(rules));
+});
+
+test("landings take turns: land waits while another holds the gate, then lands", async () => {
+	const { repo, env, add, commit, ledger } = pieces();
+	const dir = add("in-b");
+	commit(dir, "b/work");
+	// Another landing: the gate's lock is an exclusive SQLite transaction on gate.lock in its ledger.
+	mkdirSync(ledger, { recursive: true });
+	const held = new DatabaseSync(join(ledger, "gate.lock"), { timeout: 0 });
+	held.exec("BEGIN EXCLUSIVE");
+	const child = spawn(process.execPath, [script, "land", "in-b"], { cwd: repo, env, stdio: ["ignore", "ignore", "pipe"] });
+	let stderr = "";
+	child.stderr.on("data", (chunk) => (stderr += chunk));
+	const exited = new Promise((resolve) => child.on("exit", resolve));
+	await new Promise((resolve) => setTimeout(resolve, 1500));
+	assert.equal(child.exitCode, null, `land ended while the gate was held: ${stderr}`);
+	assert.ok(!existsSync(join(repo, "b/work")));
+	held.exec("ROLLBACK");
+	held.close();
+	assert.equal(await exited, 0, stderr);
+	assert.ok(existsSync(join(repo, "b/work")) && !existsSync(dir));
+});
+
+test("main moved while the checks ran: land starts again on the new main and lands the merge", () => {
+	const { top, repo, run, add, commit, single } = pieces();
+	// Piece a's check commits to main in piece b, the first time it runs: another landing arriving mid-check.
+	const once = join(top, "moved-once");
+	const mover = `test -e '${once}' || { touch '${once}' && echo b > '${repo}/b/arrived' && git -C '${repo}' add b/arrived && git -C '${repo}' -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m arrived; }`;
+	const table = JSON.parse(git(repo, "show", "main:structure.json"));
+	table.pieces.a.check.command = mover;
+	writeFileSync(join(repo, "structure.json"), JSON.stringify(table));
+	git(repo, "add", "structure.json");
+	commit(repo, "checks/graph/note");
+	const dir = add("in-a");
+	commit(dir, "a/work");
+	const landed = run("land", "in-a");
+	assert.equal(landed.status, 0, landed.stderr);
+	assert.ok(existsSync(join(repo, "a/work")) && existsSync(join(repo, "b/arrived")) && single());
+	assert.equal(git(repo, "status", "--porcelain"), "");
 	assert.ok(!existsSync(dir));
 });
 
@@ -423,4 +540,44 @@ test('refusal summaries and crete_work name failed and skipped check stations', 
 	assert.equal(measured.status, 0, measured.stderr);
 	assert.ok(measured.stdout.includes(reason), measured.stdout);
 	assert.equal(git(repo, 'rev-parse', 'main'), before);
+});
+
+test("in a governed checkout main moves only by land or by a pull: a direct commit, reset or branch update is refused and loses nothing", () => {
+	const { top, repo, run, add, commit } = world();
+	mkdirSync(join(repo, ".crete"));
+	writeFileSync(join(repo, ".crete/rulebook.json"), JSON.stringify({ version: 1, checks: [{ name: "ok", run: ["node", "-e", "0"], timeoutMs: 60000 }], tests: { paths: [] }, protected: [] }));
+	git(repo, "add", ".");
+	const start = commit(repo, "governed.txt");
+	const dir = add("job/one");
+	const by = (...args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+	writeFileSync(join(repo, "direct.txt"), "direct\n");
+	git(repo, "add", "direct.txt");
+	const refused = by("commit", "-q", "-m", "direct");
+	assert.notEqual(refused.status, 0);
+	assert.match(refused.stderr, /main moves only through Crete's gate/);
+	assert.notEqual(by("reset", "-q", "--soft", "HEAD~1").status, 0);
+	assert.notEqual(by("update-ref", "refs/heads/main", `${start}~1`).status, 0);
+	assert.notEqual(by("branch", "-D", "main").status, 0);
+	assert.equal(git(repo, "rev-parse", "main"), start);
+	assert.equal(git(repo, "status", "--porcelain"), "A  direct.txt");
+	// Other branches, and git's own housekeeping, are free.
+	git(repo, "pack-refs", "--all");
+	git(repo, "gc", "-q");
+	git(repo, "branch", "side");
+	git(repo, "branch", "-D", "side");
+	git(repo, "rm", "-q", "--cached", "direct.txt");
+	const tip = commit(dir, "work.txt");
+	const landed = run("land", "job/one");
+	assert.equal(landed.status, 0, landed.stderr);
+	assert.equal(git(repo, "rev-parse", "main"), tip);
+	// What the remote's main already holds may be pulled.
+	const remote = join(top, "remote.git");
+	git(repo, "clone", "-q", "--bare", repo, remote);
+	const other = join(top, "other");
+	git(top, "clone", "-q", remote, other);
+	const theirs = commit(other, "theirs.txt");
+	git(other, "push", "-q", "origin", "main");
+	git(repo, "remote", "add", "origin", remote);
+	git(repo, "pull", "-q", "--ff-only", "origin", "main");
+	assert.equal(git(repo, "rev-parse", "main"), theirs);
 });

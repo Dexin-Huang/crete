@@ -29,9 +29,9 @@ test('planted Rust source omission is caught despite the correct Cargo declarati
   const root = workspace({});
   try {
     mkdirSync(join(root, 'readers'));
-    for (const file of ['rust.mjs', 'rust-pins.mjs']) copyFileSync(new URL('../readers/' + file, import.meta.url), join(root, 'readers', file));
+    for (const file of ['rust.mjs', 'rust-pins.mjs', 'says.mjs']) copyFileSync(new URL('../readers/' + file, import.meta.url), join(root, 'readers', file));
     symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(root, 'node_modules'), 'dir');
-    const patch = spawnSync('git', ['apply', '--recount', fileURLToPath(new URL('./planted-rust.patch', import.meta.url))], { cwd: root, encoding: 'utf8' });
+    const patch = spawnSync('git', ['apply', '--recount', fileURLToPath(new URL('./planted-rust.patch', import.meta.url))], { cwd: root, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
     assert.equal(patch.status, 0, patch.stderr);
     const reader = (await import(pathToFileURL(join(root, 'readers/rust.mjs')).href)).default;
     const input = sample('pub use dep::Value;\npub const UNUSED: u8 = 1;\n');

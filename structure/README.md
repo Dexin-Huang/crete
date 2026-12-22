@@ -5,8 +5,8 @@ It reports ownership, dependency, artifact-flow, liveness, and coverage findings
 and draws the same graph as Mermaid. It parses source without executing project
 code or the check commands in the table.
 
-Package version 1.3.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
-See [changes in 1.3.0](CHANGELOG.md).
+Package version 1.4.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
+See [changes in 1.4.0](CHANGELOG.md).
 
 ## Install and run
 
@@ -21,7 +21,7 @@ npm pack ./structure --pack-destination /tmp
 In the consuming project:
 
 ```sh
-npm install --save-dev --save-exact /tmp/crete-structure-1.3.0.tgz
+npm install --save-dev --save-exact /tmp/crete-structure-1.4.0.tgz
 npx --no-install structure check
 ```
 
@@ -136,7 +136,16 @@ running or validating their shell syntax. A check row may also declare
 `safe: true`: its command is free, offline and writes only temporary files, so a
 tool may run it whenever its pieces change. Runtime rows reject `safe`.
 
-Optional row fields are `testPaths`, `testOnly`, `node`, `dynamic`, `meta`, `does`, and `pure`. `testOnly` is
+A runtime row that is not `testOnly` may declare its own check, for tests that
+live beside its code and own no folder:
+`"check": { "command": "cargo test -p a", "safe": true }`. `command` is a
+required nonempty single-line string; `safe` is an optional boolean with the
+meaning it has on a check row. Unknown fields inside `check` fail, and check
+rows reject it. The checker records the command without running it. The command
+guards exactly that row. It changes no flow, liveness, ownership or permission
+rule: the row stays a runtime piece that can be guarded, imported and consumed.
+
+Optional row fields are `testPaths`, `testOnly`, `node`, `dynamic`, `meta`, `does`, `pure`, and `check`. `testOnly` is
 boolean. `meta` is an opaque object and grants no permission. `does` is one line saying what the block turns its
 inputs into; the drawing shows it. Empty lists are allowed except where stated otherwise.
 
@@ -391,11 +400,35 @@ Explicit `[lib] path`, `[[bin]] path`, `[[test]] path`, `[[example]] path`,
 `[[bench]] path`, and string `package.build` values emit imports. Non-local target
 paths are computed. Dev/build dependency declarations and test/example/bench/build
 targets use phase `test`. Other declarations inherit the file's phase. Rust source
-uses inherit their source file's phase, independently of the manifest declaration.
+uses inherit their source file's phase, independently of the manifest declaration,
+except inside test-only code.
 
-Rust parsing covers module paths, crate references, re-exports, and include macros.
-It does not expand macros, evaluate `cfg` or features, choose registry versions,
-or support Edition 2015 resolution. A missing edition, including a missing
+Test-only code is an item that carries `#[cfg(test)]` or `#[cfg(all(test, ...))]`,
+everything nested inside it, and a function that carries `#[test]`. Every edge
+found there has phase `test`, whatever the file's phase. An inner `#![cfg(test)]`
+makes its module or file test-only. A `cfg(any(...))` counts only when each of its
+choices holds solely under test. No other `cfg` is evaluated: `cfg(not(test))`,
+features and `cfg_attr` keep the file's phase. The body of an out-of-line
+`#[cfg(test)] mod tests;` is another file. That file keeps its own phase, set by
+`testPaths` or a test target. A file already in phase `test` stays `test`.
+
+`Command::new(...)` starts a program when `Command` is `std::process::Command` or
+`tokio::process::Command`: written in full, brought in by `use` (also through a
+list, `use std::process;` then `process::Command`, a glob, or an `as` alias). A
+string literal program gets the identity the Node reader gives it. A bare name is
+an `external-program` edge. A program directly under `/bin` or `/usr/bin` uses its
+basename. Another absolute path is a `launch` of that path, which no piece owns.
+The reader does not know the repository root, so a relative path and every other
+operand (a variable, `format!`, `env!`, a call) is `computed`, as is `Command::new`
+used as a value.
+Another type named `Command` is no launch. Names are looked up file-wide. When a
+name is both such a `Command` and something else in the same file, its calls are
+`computed`. A `Command` reached through a re-export of the project's own modules
+is not followed.
+
+Rust parsing covers module paths, crate references, re-exports, include macros,
+and program launches. It does not expand macros, evaluate other `cfg` or features,
+choose registry versions, or support Edition 2015 resolution. A missing edition, including a missing
 inherited workspace edition, defaults to 2015. Uncertain supported forms are findings. Cargo
 and project-specific Rust checks remain necessary.
 
@@ -409,6 +442,8 @@ and project-specific Rust checks remain necessary.
 	"from": "dispatch",
 	"fn": "Queue::land",
 	"owner": "Queue",
+	"signature": "(&mut self, order: LandOrder) → JobTicket",
+	"says": "Lands one order.",
 	"takes": ["contracts::LandOrder"],
 	"gives": ["contracts::JobTicket"]
 }
@@ -417,7 +452,11 @@ and project-specific Rust checks remain necessary.
 `file` is the tracked source path. `from` is its owning piece, as for edges.
 `fn` includes the public module path or class/type and method name. Methods also
 have `owner`, the type name. `takes` and `gives` are deduplicated arrays of named
-types, not parameter names. Primitive types and unit returns add no named type.
+types, not parameter names. `signature` is the call as written, and `says` the first
+sentence of the comment directly above it (`///` in Rust, JSDoc or `//` in TypeScript and
+JavaScript), absent when there is none. `inner: true` marks a function only its own piece's
+files use: the piece's `package.json` exports files or has an `index.*`, none of those
+exports the function, and no other piece imports its file at runtime. Primitive types and unit returns add no named type.
 Unresolved type text is listed in the pin's optional `unresolved: [type text, ...]`
 array, deduplicated across inputs and outputs. It produces no dependency edge or
 check finding. Dependencies are read separately and still fail when unresolved.
@@ -439,7 +478,7 @@ receiver can also supply explicit associated-type definitions. Unresolvable name
 within bounds remain listed in `unresolved`. Macro expansion and
 conditional compilation remain outside the reader's model.
 
-TypeScript pins cover functions exported from tracked `.ts`, `.tsx`, `.mts`, and
+TypeScript and JavaScript pins cover functions exported from tracked `.ts`, `.tsx`, `.mts`, and
 `.cts` modules, including declaration files, function-valued exports, overloads,
 and re-exports. Exported classes contribute public methods, including static
 methods. Private and protected methods are excluded. The TypeScript checker
@@ -452,7 +491,8 @@ use `builtin:` followed by the declaration's qualified name, such as
 These markers have no piece owner, like Rust's `std::` types, and cannot confirm a
 wire. A project declaration that shadows a platform name retains its project owner.
 Type parameters resolve through their bounds or use `generic` when unbounded.
-JavaScript functions do not contribute pins.
+Exported JavaScript functions are pins too; their types come only from JSDoc, and
+nothing is guessed for the rest. A function several files of one piece export is one pin.
 
 The checker loads the standard libraries shipped with its TypeScript dependency
 and recognizes Node type names from a bundled inventory generated from `@types/node`

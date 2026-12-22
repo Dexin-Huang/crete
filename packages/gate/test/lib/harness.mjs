@@ -192,13 +192,18 @@ export function rawLedger(t, state) {
 	return db;
 }
 
-/** Process ids whose command line contains `text`. */
+/**
+ * Process ids whose command line matches the regular expression `text` (as `pgrep -f` matched). Read from `ps`, the
+ * tool the gate itself needs, not `pgrep`, which on macOS depends on the sysmond service and answers "Cannot get
+ * process list" when that service is down.
+ */
 export function processesWith(text) {
-	try {
-		return execFileSync("pgrep", ["-f", text], { encoding: "utf8" }).split("\n").filter(Boolean).map(Number);
-	} catch {
-		return [];
-	}
+	const pattern = new RegExp(text);
+	return execFileSync("ps", ["-A", "-ww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 })
+		.split("\n")
+		.filter((line) => pattern.test(line.trim().replace(/^\d+\s+/, "")))
+		.map((line) => Number(line.trim().split(/\s+/, 1)[0]))
+		.filter((pid) => pid !== process.pid);
 }
 
 /** Kill every process whose command line contains `text`, and its group. */

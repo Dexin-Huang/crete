@@ -8,11 +8,17 @@
 <script type="importmap">{"imports":{"react":"https://esm.sh/react@19.0.0","react/jsx-runtime":"https://esm.sh/react@19.0.0/jsx-runtime","react-dom":"https://esm.sh/react-dom@19.0.0","react-dom/client":"https://esm.sh/react-dom@19.0.0/client"}}</script>
 <style>
 html, body { margin: 0; height: 100%; font: 14px/1.45 system-ui, sans-serif; color: #1e1e1e; background: #fff; overflow: hidden; }
-#canvas { position: absolute; inset: 0 360px 0 0; }
-#top { position: absolute; z-index: 10; top: 14px; left: 70px; pointer-events: none; }
+#canvas { position: absolute; inset: 0 380px 0 0; }
+#top { position: absolute; z-index: 10; top: 14px; left: 70px; pointer-events: none; display: flex; align-items: center; gap: 8px; }
 #trail { font-size: 20px; pointer-events: auto; background: #fffd; padding: 2px 8px; border-radius: 6px; }
 #trail a { color: #1971c2; cursor: pointer; }
-#detail { position: absolute; top: 0; right: 0; bottom: 0; width: 360px; box-sizing: border-box; padding: 20px 22px; overflow: auto; border-left: 1px solid #e3e3e3; background: #fbfbfa; }
+#top button { pointer-events: auto; font: 13px system-ui; padding: 4px 9px; border: 1px solid #ced4da; border-radius: 6px; background: #fff; cursor: pointer; }
+/* The key fills the side panel whenever no chip is picked. */
+#key { font-size: 12.5px; }
+#key p { display: flex; align-items: center; gap: 8px; margin: 2px 0; color: #495057; }
+#key span { flex: none; width: 34px; text-align: center; color: #9c36b5; }
+#key svg { display: block; }
+#detail { position: absolute; top: 0; right: 0; bottom: 0; width: 380px; box-sizing: border-box; padding: 20px 22px; overflow: auto; border-left: 1px solid #e3e3e3; background: #fbfbfa; }
 #detail h2 { font-size: 22px; margin: 2px 0 8px; }
 #detail h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #868e96; margin: 18px 0 6px; }
 #detail small { color: #868e96; text-transform: uppercase; letter-spacing: .06em; font-size: 11px; }
@@ -20,13 +26,21 @@ html, body { margin: 0; height: 100%; font: 14px/1.45 system-ui, sans-serif; col
 #detail section { display: flex; flex-wrap: wrap; gap: 6px; }
 #detail button { font: 13px system-ui; padding: 4px 9px; border: 1px solid #ced4da; border-radius: 6px; background: #fff; cursor: pointer; }
 #detail button.on { border-color: #f08c00; color: #e8590c; }
+/* A chip's API: one block per function, its call over what its author says it does. */
+#detail .api input { width: 100%; box-sizing: border-box; font: 13px system-ui; padding: 6px 9px; border: 1px solid #ced4da; border-radius: 6px; margin-bottom: 4px; }
+#detail .api h4 { font: 600 12.5px ui-monospace, monospace; margin: 12px 0 2px; color: #1971c2; }
+#detail .api .fn { padding: 7px 0; border-bottom: 1px solid #ececec; overflow-wrap: anywhere; }
+#detail .api .fn code { color: #868e96; }
+#detail .api .fn b { color: #1e1e1e; }
+#detail .api .fn p { margin: 2px 0 0; font-size: 13px; }
+#detail .api summary { cursor: pointer; margin-top: 12px; color: #495057; }
+#detail button.part { display: block; width: 100%; text-align: left; margin: 5px 0; }
 #detail code { display: block; font: 12.5px/1.6 ui-monospace, monospace; color: #495057; }
-#detail .key span { display: inline-block; width: 18px; height: 12px; border: 1.5px solid #1e1e1e; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }
 </style>
 </head>
 <body>
 <div id="canvas"></div>
-<div id="top"><span id="trail"></span></div>
+<div id="top"><span id="trail"></span><button id="unfold">Unfold all</button><button id="fold">Fold all</button></div>
 <aside id="detail"></aside>
 <script>window.EXCALIDRAW_ASSET_PATH = 'https://esm.sh/@excalidraw/excalidraw@0.18.0/dist/prod/';</script>
 <script type="module" src="/page.mjs"></script>

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The map for agents over MCP (stdio): `node structure/view/mcp.mjs [ROOT]`. Every call reads the table, the code and
 // the stored check results afresh, so an agent always sees the repository as it is now. It only reads: changing the
-// code goes through the gate, and changing the table needs the owner. Without MCP, `--print TOOL [--folder FOLDER]` runs one
+// code goes through the gate, and changing the table needs the owner. Without MCP, `--print TOOL [--folder FOLDER] [--piece PIECE]` runs one
 // tool once and prints its JSON.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -10,12 +10,12 @@ import { parseArgs } from 'node:util';
 import { scan } from '../scan.mjs';
 import { validateTable } from '../schema.mjs';
 import { diff } from '../draft.mjs';
-import { map, page } from './state.mjs';
+import { api, map, page } from './state.mjs';
 import { measured } from './results.mjs';
 import { work, workByPiece } from './work.mjs';
 import { readProposals, measure, proposedPage } from './proposals.mjs';
 
-const { values, positionals } = parseArgs({ options: { print: { type: 'string' }, folder: { type: 'string' }, proposal: { type: 'string' } }, allowPositionals: true });
+const { values, positionals } = parseArgs({ options: { print: { type: 'string' }, folder: { type: 'string' }, piece: { type: 'string' }, proposal: { type: 'string' } }, allowPositionals: true });
 const root = resolve(positionals[0] ?? process.cwd());
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -29,6 +29,7 @@ function read() {
 const folder = { type: 'object', properties: {
   folder: { type: 'string', description: 'Repository folder, "." for the top.' },
   proposal: { type: 'string', description: 'Optional: a proposal name (proposals/<name>.json) to lay over the page.' },
+  expand: { type: 'array', items: { type: 'string' }, description: 'Optional: folders to unfold in place; the folders one step below each are boxes too, naming it as their parent.' },
 } };
 const none = { type: 'object', properties: {} };
 const tools = {
@@ -38,16 +39,21 @@ const tools = {
   },
   crete_page: {
     description: 'One folder as the owner sees it: the boxes one level below it, the outside boxes they connect to, the arrows between them with the data they carry, and each box\'s status.',
-    inputSchema: folder, run: ({ folder: at = '.', proposal: name }) => {
-      const s = read();
+    inputSchema: folder, run: ({ folder: at = '.', proposal: name, expand = [] }) => {
+      const s = { ...read(), expand };
       if (!name) return page(s.table, s.inventory, at, s);
       const found = readProposals(root).find(item => item.name === name);
       if (!found?.proposal) throw new Error(`no readable proposal ${name} in proposals/`);
       return proposedPage(root, s.table, s.inventory, found.proposal, at, s);
     },
   },
+  crete_api: {
+    description: 'One station\'s API, read from its code: what it does, the data it consumes and produces, and every function other stations can call, each with its signature, what its author says it does, and the named types it takes and gives. `inner` lists the functions only its own files use. Read this before calling a station or opening its files.',
+    inputSchema: { type: 'object', properties: { piece: { type: 'string', description: 'The station\'s name, as in crete_map.' } }, required: ['piece'] },
+    run: ({ piece }) => { const s = read(); return api(s.table, s.inventory, piece); },
+  },
   crete_proposals: {
-    description: 'Every plan in proposals/<name>.json, measured against the code: its status (not started, building, contradicted, built, failed, worked, invalid), its hypothesis (`why`), each item (a new piece, a removal, a new link between pieces) built or not, the checks that must pass with their last results, and `problems`: where built code went another way. A proposal is { "why", "checks": [check pieces], "table": a JSON merge patch (RFC 7386) of structure.json }; agents may write one and land it through the gate like any change. Only the owner turns it into the table.',
+    description: 'Every plan in proposals/<name>.json, measured against the code: its status (not started, building, contradicted, built, failed, worked, invalid), its hypothesis (`why`), each item (a new piece, a removal, a new link between pieces) built or not, the checks that must pass with their last results, and `problems`: where built code went another way. A proposal is { "why", "checks": [check pieces or pieces with their own check], "table": a JSON merge patch (RFC 7386) of structure.json }; agents may write one and land it through the gate like any change. Only the owner turns it into the table.',
     inputSchema: none, run: () => {
       const s = read(), state = { ...s, before: s.inventory };
       return readProposals(root).map(({ name, proposal, error }) => ({ name, ...(error ? { status: 'invalid', problems: [error] } : measure(root, s.table, proposal, state)) }));
@@ -89,7 +95,7 @@ function answer(method, params) {
 if (values.print) {
   const tool = tools[values.print];
   if (!tool) { console.error(`unknown tool ${values.print}; tools: ${Object.keys(tools).join(', ')}`); process.exit(2); }
-  console.log(JSON.stringify(tool.run({ folder: values.folder, proposal: values.proposal }), null, 2));
+  console.log(JSON.stringify(tool.run({ folder: values.folder, piece: values.piece, proposal: values.proposal }), null, 2));
 } else createInterface({ input: process.stdin }).on('line', line => {
   if (!line.trim()) return;
   let message;

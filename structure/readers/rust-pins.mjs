@@ -1,5 +1,6 @@
 import { posix as path } from 'node:path';
 import { parser } from '@lezer/rust';
+import { firstSentence, oneLine } from './says.mjs';
 
 const children = node => {
   const result = [];
@@ -219,7 +220,13 @@ export function rustPins(index, inputs) {
       if (item.kind === 'type') definitions.set(name, item.mod.file);
       return name;
     }
-    const pin = { fn, takes: [...new Set(types(node.getChild('ParamList')))], gives: [...new Set(types(node.getChild('->')?.nextSibling))] };
+    const output = node.getChild('->')?.nextSibling;
+    // Its `///` lines, above any attributes.
+    const lines = [];
+    const outer = node.parent.name === 'AttributeItem' ? node.parent : node;
+    for (let above = outer.prevSibling; above?.name === 'LineComment' && source(mod, above).startsWith('///'); above = above.prevSibling) lines.unshift(source(mod, above).slice(3));
+    const says = firstSentence(lines);
+    const pin = { fn, signature: oneLine(source(mod, node.getChild('ParamList')) + (output ? ` → ${source(mod, output)}` : '')), ...(says ? { says } : {}), takes: [...new Set(types(node.getChild('ParamList')))], gives: [...new Set(types(node.getChild('->')?.nextSibling))] };
     if (unresolved.size) pin.unresolved = [...unresolved];
     if (ownerItem) pin.owner = identity(ownerItem).split('::').at(-1);
     if (!pins.has(mod.file)) pins.set(mod.file, []);

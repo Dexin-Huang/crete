@@ -7,4 +7,4 @@ export { LEDGER_FILE } from "./ledger.mjs";
 export { LedgerBusy } from "./lock.mjs";
 export { DEFAULT_DEFINITIONS, DEFAULT_MARKERS, DEFAULT_RAN_NOTHING, globToRegExp, parseRulebook, RULEBOOK_PATH, requiredChecks, TESTS_CHECK } from "./rulebook.mjs";
 export { serve } from "./serve.mjs";
-export { deriveStructureChecks } from "./structure.mjs";
+export { deriveStructureChecks, touchedPieces } from "./structure.mjs";

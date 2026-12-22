@@ -17,12 +17,13 @@ command from the project's own checkout unless it says otherwise. Use the same `
 ## 1. Look at the map first
 
 Crete answers over MCP (server `crete`: `node $CRETE/structure/view/mcp.mjs <project>`), or once from the command
-line: `node $CRETE/structure/view/mcp.mjs . --print <tool> [--folder F] [--proposal P]`.
+line: `node $CRETE/structure/view/mcp.mjs . --print <tool> [--folder F] [--piece N] [--proposal P]`.
 
 | Tool | Answers |
 | --- | --- |
 | `crete_map` | every part: what it does, what it consumes and produces, what it uses, its checks and their last results |
 | `crete_page` | one folder as the owner sees it (with `proposal`: that plan drawn over it) |
+| `crete_api` | one part's API (`piece`): every function other parts can call, with its signature and what it does; read it before calling a part |
 | `crete_work` | who is changing which parts right now (one workspace per branch), and what the gate did with it |
 | `crete_proposals` | every plan in `proposals/`, measured: what is built, what the code contradicts, whether it worked |
 | `crete_check` | everywhere the code breaks the table; empty means the map is true |
@@ -37,19 +38,20 @@ Never edit the project's checkout. It stays on `main`, and only the gate moves `
 ```sh
 "$CRETE/node_modules/.bin/crete-workspace" add <branch>     # prints the path of your clone; work and commit there
 # ... edit, commit ...
-git pull --no-rebase origin main                   # in the clone: take main in before landing
 node $CRETE/structure/cli.mjs check .              # in the clone: the map must still be true
 "$CRETE/node_modules/.bin/crete-workspace" land <branch>    # from the project's checkout: the gate checks and lands it
 ```
 
 Name the branch for the work (`store-crate`, `report-sorting`): it is how the owner sees you on the map.
-`land` refuses uncommitted files and a branch that does not contain `main`. When the gate refuses, it prints why and
-the command that shows each check's full output. Fix the cause and land again; never weaken a check or a test to get
-through. When `main` moved under you (`stale`), pull `main` in and land again.
+`land` refuses uncommitted files. When `main` moved on while you worked, `land` merges it into your branch itself, as
+long as nobody else changed a part you changed, and waits its turn behind other landings. When `main` and you changed
+the same part, it refuses and names the part: in the clone, `git pull --no-rebase origin main`, settle the two changes,
+and land again. When the gate refuses, it prints why and the command that shows each check's full output. Fix the
+cause and land again; never weaken a check or a test to get through.
 
 ## 3. Changing the table is the owner's act
 
-Job agents never hold the owner key or `CRETE_OWNER_KEY_COMMAND`. For a change to `structure.json`, the rulebook, or another protected file, prepare and commit the change, then ask the owner to run `crete-workspace land <branch> --owner` from the project checkout. The owner keeps credentials in their own session. A requested proposal does not authorize an agent to use the key.
+A change to `structure.json`, the rulebook, or another protected file lands only with the owner's approval. Prepare and commit it, then run `crete-workspace land <branch> --owner` from the project checkout: that asks the owner to approve, through whatever the owner set up (on macOS, a Keychain prompt on their screen). You never read, print, store, or set the key or `CRETE_OWNER_KEY_COMMAND` yourself. If `--owner` refuses because no key is available, stop and ask the owner to land the branch.
 
 Never add a part, permission, or exception just to silence the checker. For a test-deletion or marker refusal, restore the test. If the change is intended, ask the owner for a rule change allowing the relevant `tests.allow` operation before retrying. A protected-file refusal also reports cheap structure findings; fix those before requesting the owner landing.
 
@@ -70,7 +72,7 @@ removes. Anyone may write a proposal and land it like any change. `crete_proposa
 code: each new part is built once it owns files, each new link once the code uses it, and the proposal has
 `worked` once its checks pass. `contradicted` lists where the code went another way than the plan.
 
-To build a proposal, write the code in one branch and stage the new files. Run `structure apply-proposal proposals/<name>.json`; it validates the patched table and tracked code before writing `structure.json`. Commit the code and table, then ask the owner to run `crete-workspace land <branch> --owner`. Keep the proposal file; the owner retires it.
+To build a proposal, write the code in one branch and stage the new files. Run `structure apply-proposal proposals/<name>.json`; it validates the patched table and tracked code before writing `structure.json`. Commit the code and table, then land with `crete-workspace land <branch> --owner`, which asks the owner to approve (section 3). Keep the proposal file; the owner retires it.
 
 ## 5. Done means measured
 

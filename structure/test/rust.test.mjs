@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { matchesGlob } from 'node:path';
 import { test } from 'node:test';
 import rust from '../readers/rust.mjs';
+import { fixture as repository } from './fixtures.mjs';
 
 const workspace = {
   'crates/app/Cargo.toml': `[package]
@@ -114,7 +115,7 @@ for (const [reason, files] of [
   ['ambiguous tracked candidates', { 'crates/app/src/child.rs': '', 'crates/app/src/child/mod.rs': '' }],
 ]) test(`does not guess a module file with ${reason}`, () => {
   const read = fixture({ [src]: '#[cfg(test)] mod child;', ...files });
-  assert.deepEqual(read(src), [{ kind: 'computed', to: `mod child; (${reason})` }]);
+  assert.deepEqual(read(src), [{ kind: 'computed', to: `mod child; (${reason})`, phase: 'test' }]);
 });
 
 for (const [source, target] of [
@@ -373,4 +374,94 @@ for (const source of [
 
 test('nested turbofish associated calls are not crate references', () => {
   assert.deepEqual(fixture({ [src]: 'fn f() { assert_eq!(v, Vec::<Vec<u8>>::new()); }' })(src), []);
+});
+
+const inTest = edge => ({ ...edge, phase: 'test' });
+
+test('a use inside a cfg(test) module is a test edge, the same use outside keeps the file phase', () => {
+  const source = 'use forbidden::X;\n#[cfg(test)]\nmod tests {\n  use forbidden::X;\n}';
+  assert.deepEqual(fixture({ [src]: source })(src), [local('forbidden'), inTest(local('forbidden'))]);
+  assert.deepEqual(fixture({ [src]: '#[cfg(test)] mod tests { use forbidden::X; }' })(src), [inTest(local('forbidden'))]);
+});
+
+for (const source of [
+  '#[cfg(test)] mod tests { mod inner { mod deeper { fn f() { forbidden::open(); } } } }',
+  '#[test] fn checks() { forbidden::open(); }',
+  'mod helpers { #[test] fn checks() { assert!(forbidden::open()); } }',
+  '#[cfg(test)] fn helper() { forbidden::open(); }',
+  '#[cfg(test)] use forbidden::X;',
+  '#[cfg(test)] impl Local { fn f() { forbidden::open(); } }',
+  '#[cfg(test)] const C: forbidden::X = forbidden::X;',
+  '#[cfg(test)] static S: forbidden::X = forbidden::X;',
+  '#[cfg(test)] struct S(forbidden::X);',
+  '#[cfg(test)] enum E { A(forbidden::X) }',
+  '#![cfg(test)] use forbidden::X;',
+]) test(`test-only code is test code: ${source}`, () => {
+  assert.deepEqual(fixture({ [src]: source })(src), [inTest(local('forbidden'))]);
+});
+
+for (const [attribute, phase] of [
+  ['#[cfg(not(test))]', undefined],
+  ['#[cfg(feature = "x")]', undefined],
+  ['#[cfg(any(test, feature = "x"))]', undefined],
+  ['#[cfg_attr(test, allow(unused))]', undefined],
+  ['#[cfg(all(test, feature = "x"))]', 'test'],
+]) test(`only a cfg that holds solely under test makes test code: ${attribute}`, () => {
+  const edge = local('forbidden');
+  assert.deepEqual(fixture({ [src]: `${attribute} mod m { use forbidden::X; }` })(src), [phase ? inTest(edge) : edge]);
+});
+
+const git = { kind: 'external-program', to: 'git' };
+for (const source of [
+  'use std::process::Command; fn f() { Command::new("git").status(); }',
+  'use std::process::{Stdio, Command}; fn f() { Command::new("git").stdout(Stdio::null()); }',
+  'fn f() { std::process::Command::new("git"); }',
+  'use std::process::Command as Cmd; fn f() { Cmd::new("git"); }',
+  'use std::process; fn f() { process::Command::new("git"); }',
+  'use tokio::process::Command; async fn f() { Command::new("git").status().await; }',
+  'use std::process::Command; fn f() { assert!(Command::new("git").status().unwrap().success()); }',
+]) test(`a std or tokio Command reads its program: ${source}`, () => {
+  assert.deepEqual(fixture({ [src]: source })(src), [git]);
+});
+
+for (const operand of ['name', 'format!("{name}")', 'program()', 'env!("TOOL")', '"./tool"']) {
+  test(`a launch whose program is not a readable literal is computed: ${operand}`, () => {
+    const source = `use std::process::Command; fn f(name: &str) { Command::new(${operand}); }`;
+    assert.deepEqual(fixture({ [src]: source })(src), [{ kind: 'computed', to: `Command::new(${operand})` }]);
+  });
+}
+
+for (const source of [
+  'struct Command; impl Command { fn new(_: &str) -> Self { Command } } fn f() { Command::new("git"); }',
+  'use clap::Command; fn f() { Command::new("git"); }',
+]) test(`another type named Command is no launch: ${source}`, () => {
+  assert.deepEqual(fixture({ [src]: source })(src), []);
+});
+
+for (const [executable, edge] of [
+  ['/usr/bin/git', git],
+  ['/bin/sh', { kind: 'external-program', to: 'sh' }],
+  ['/opt/tool/bin/x', { kind: 'launch', to: '/opt/tool/bin/x' }],
+]) test(`an absolute program keeps the identity the Node reader gives it: ${executable}`, () => {
+  const source = `fn f() { std::process::Command::new("${executable}"); }`;
+  assert.deepEqual(fixture({ [src]: source })(src), [edge]);
+});
+
+function launching(t, source, programs) {
+  return repository(t, { 'packages/a/Cargo.toml': `[package]\nname = 'a'\nedition = '2021'`, 'packages/a/src/lib.rs': source }, table => {
+    table.pieces.a.readers.push('rust');
+    if (programs) table.pieces.a.external.programs = programs;
+  }).result.problems;
+}
+
+test('a program a Rust file starts needs its runtime program permission', t => {
+  const source = 'use std::process::Command;\npub fn run() { Command::new("git").status().unwrap(); }\n';
+  assert.deepEqual(launching(t, source), ['packages/a/src/lib.rs (runtime): external-program -> git']);
+  assert.deepEqual(launching(t, source, { runtime: ['git'], test: [] }), []);
+});
+
+test('a program started in cfg(test) code needs the test permission, not the runtime one', t => {
+  const source = '#[cfg(test)]\nmod tests {\n  use std::process::Command;\n  #[test]\n  fn runs() { Command::new("git").status().unwrap(); }\n}\n';
+  assert.deepEqual(launching(t, source, { runtime: ['git'], test: [] }), ['packages/a/src/lib.rs (test): external-program -> git']);
+  assert.deepEqual(launching(t, source, { runtime: [], test: ['git'] }), []);
 });

@@ -1,21 +1,19 @@
-import { apply } from '../proposal.mjs';
+import { apply, validateProposal } from '../proposal.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { matches } from '../globs.mjs';
 import { scan } from '../scan.mjs';
-import { isCheck, validateTable } from '../schema.mjs';
+import { checkOf, isCheck, validateTable } from '../schema.mjs';
 import { page } from './state.mjs';
 import { pieceFolders } from '../folders.mjs';
 
 // A proposal is a plan written beside the table, in `proposals/<name>.json`: `why` (the hypothesis), `checks` (the
-// check pieces that must pass for it to have worked) and `table`, a JSON merge patch (RFC 7386) of structure.json in
+// checks, by piece, that must pass for it to have worked) and `table`, a JSON merge patch (RFC 7386) of structure.json in
 // its own schema: objects merge, arrays replace, null deletes. It is measured against the code exactly as the table
 // is: the patched table is validated and scanned, and each item is built or not by what the code holds, never by
 // what anyone says.
 export const FOLDER = 'proposals';
-const FIELDS = ['why', 'checks', 'table'];
 const target = item => typeof item === 'string' ? item : item.piece;
-const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value);
 const pair = (from, to) => from + '\n' + to;
 const names = text => new Set(text.match(/[\w.@/-]+/g) ?? []);
 
@@ -47,9 +45,8 @@ const problemsOf = (proposal, extra) => ({ status: 'invalid', ...(proposal?.why 
 // yet: where the code went another way. Status: invalid, not started, building, contradicted,
 // built, failed or worked (every named check passed on the current code).
 export function measure(root, table, proposal, { results = {}, stale = new Set(), before = scan(root, table) } = {}) {
-  if (!isObject(proposal)) return problemsOf(undefined, ['a proposal is a JSON object']);
-  const unknown = Object.keys(proposal).filter(key => !FIELDS.includes(key));
-  if (unknown.length) return problemsOf(proposal, unknown.map(key => `unknown field ${key}; fields: ${FIELDS.join(', ')}`));
+  const shape = validateProposal(proposal);
+  if (shape.length) return problemsOf(typeof proposal === 'object' ? proposal : undefined, shape);
   const merged = apply(table, proposal);
   const invalid = validateTable(merged);
   if (invalid.length) return problemsOf(proposal, invalid);
@@ -77,7 +74,7 @@ export function measure(root, table, proposal, { results = {}, stale = new Set()
   const problems = after.problems.filter(problem => !known.has(problem) && ![...names(problem)].some(name => unbuilt.has(name)));
   const checks = (proposal.checks ?? []).map(name => {
     const result = results[name];
-    if (!merged.pieces[name] || !isCheck(merged.pieces[name])) return { name, result: 'no such check' };
+    if (!merged.pieces[name] || !checkOf(merged.pieces[name])) return { name, result: 'no such check' };
     return { name, result: result && !stale.has(name) ? result.result : 'not measured', ...(result && { at: result.at }) };
   });
   const done = items.filter(item => item.built).length;

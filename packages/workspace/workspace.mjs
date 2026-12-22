@@ -3,7 +3,7 @@
 // crete-workspace add <branch> | land <branch> [--owner | -- <command>] | drop <branch>
 // State lives in CRETE_HOME (default ~/.crete-next); CRETE_WORKSPACES overrides the clone directory.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -16,6 +16,68 @@ const git = (dir, ...args) => execFileSync("git", ["-C", dir, ...args], { encodi
 const fail = (message) => {
 	throw new Error(message);
 };
+
+// Git runs this before any ref moves. `main` of a governed repository moves only by `land`, which says so, or to a
+// commit its remote's main already holds (a pull). It stops accidents, not a hostile process of the same user.
+const HOOK = `#!/bin/sh
+# Written by crete-workspace: main moves only through Crete's gate.
+[ "$1" = prepared ] && [ -z "$CRETE_LANDING" ] || exit 0
+while read -r old new ref; do
+	[ "$ref" = refs/heads/main ] || continue
+	# Git's housekeeping rewrites a ref to its own value and drops the spare copy, which it reports as a deletion.
+	case "$new" in *[!0]*) ;; *) continue ;; esac
+	[ "$new" = "$(git rev-parse -q --verify refs/heads/main)" ] && continue
+	git merge-base --is-ancestor "$new" refs/remotes/origin/main 2>/dev/null && continue
+	echo "main moves only through Crete's gate: commit in a workspace (crete-workspace add <branch>), then crete-workspace land <branch>" >&2
+	exit 1
+done
+`;
+
+/** Close every way to move `main` but the gate's in a governed checkout; a hook someone else wrote is left, and named. */
+function closeSideDoor(repo) {
+	const file = resolve(repo, git(repo, "rev-parse", "--git-path", "hooks/reference-transaction"));
+	const found = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+	if (found === HOOK) return;
+	if (found !== undefined && !found.includes("# Written by crete-workspace")) return console.error(`${file} is not Crete's: main can still be moved without the gate`);
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, HOOK);
+	chmodSync(file, 0o755);
+}
+
+/** How long `land` waits for other landings before it gives up. */
+const LAND_WAIT_MS = 10 * 60_000;
+const gateModule = () =>
+	import("@crete/gate").catch((error) =>
+		fail(`Crete's gate could not load (${error.message}): run npm ci --no-audit --no-fund in the pinned Crete kit clone`),
+	);
+
+/**
+ * Bring `base` (main) into `branch`, which lacks it, with a merge commit in the workspace `dir`; fails, naming why,
+ * unless the repository has a table and the two sides changed different pieces since they parted.
+ */
+async function joinMain({ dir, branch, base }) {
+	const byHand = "in the workspace, git pull --no-rebase origin main, then land (the gate must run on what lands)";
+	git(dir, "fetch", "-q", "origin", "main");
+	const settle = (names) => fail(`${branch} and main both changed ${names.join(", ")}: in the workspace, git pull --no-rebase origin main, settle them, then land`);
+	const { touchedPieces, RULEBOOK_PATH } = await gateModule();
+	const fork = git(dir, "merge-base", base, branch);
+	const [theirPaths, ourPaths] = [base, branch].map((tip) => git(dir, "diff", "--name-only", "--no-renames", "-z", fork, tip).split("\0").filter(Boolean));
+	const rules = ["structure.json", RULEBOOK_PATH].filter((path) => theirPaths.includes(path) && ourPaths.includes(path));
+	if (rules.length > 0) settle(rules);
+	// The table of the merge is the table of whichever side changed it: it says whose each changed file is.
+	const table = spawnSync("git", ["-C", dir, "show", `${ourPaths.includes("structure.json") ? branch : base}:structure.json`], { encoding: "utf8" });
+	if (table.status !== 0) fail(`${branch} does not contain main: ${byHand}`);
+	const [theirs, ours] = [theirPaths, ourPaths].map((paths) => touchedPieces(table.stdout, paths));
+	const unread = [theirs, ours].find((side) => !side.ok);
+	if (unread) fail(`${branch} does not contain main, and the table does not say which pieces changed (${unread.error}): ${byHand}`);
+	const both = [...ours.value].filter((piece) => theirs.value.has(piece));
+	if (both.length > 0) settle(both);
+	const merged = spawnSync("git", ["-C", dir, "merge", "-q", "--no-ff", "-m", `Merge main into ${branch}`, base], { encoding: "utf8" });
+	if (merged.status !== 0) {
+		spawnSync("git", ["-C", dir, "merge", "--abort"], { stdio: "ignore" });
+		fail(`main could not be merged into ${branch}:\n${(merged.stderr || merged.stdout).trim()}\n${byHand}`);
+	}
+}
 
 /** A protocol id body from a branch name: `job/One_two` -> `job-one-two`. */
 const idBody = (branch) => branch.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "work";
@@ -79,11 +141,12 @@ function ownerInit(keyPath) {
 	console.log(`owner initialized: ${file}; key not displayed`);
 }
 
-/** Check `branch` of the workspace clone `dir` against main's rulebook with Crete's gate; fails unless it landed there. */
+/**
+ * Check `branch` of the workspace clone `dir` against main's rulebook with Crete's gate; fails unless it landed there.
+ * Returns null, having done nothing, while another landing holds the gate.
+ */
 async function gateLand({ dir, branch, base, ledger, owner, bootstrap }) {
-	const { Gate, parseRulebook, RULEBOOK_PATH, deriveStructureChecks } = await import("@crete/gate").catch((error) =>
-		fail(`Crete's gate could not load (${error.message}): run npm ci --no-audit --no-fund in the pinned Crete kit clone`),
-	);
+	const { Gate, parseRulebook, RULEBOOK_PATH, deriveStructureChecks } = await gateModule();
 	const rulebook = parseRulebook(git(dir, "show", `${bootstrap ? branch : base}:${RULEBOOK_PATH}`));
 	if (!rulebook.ok) fail(`rulebook is invalid: ${rulebook.error}; fix it in the workspace and commit before retrying`);
 	const tableText = rulebook.value.structureChecks ? git(dir, "show", `${branch}:structure.json`) : undefined;
@@ -102,7 +165,13 @@ async function gateLand({ dir, branch, base, ledger, owner, bootstrap }) {
 	mkdirSync(ledger, { recursive: true });
 	const operatorTokenHashFile = hashFile();
 	if (owner && !existsSync(operatorTokenHashFile)) fail("owner is not initialized; run crete-workspace owner init with the intended CRETE_HOME before land --owner");
-	const gate = await Gate.open({ dir: ledger, repo: dir, operatorTokenHashFile });
+	let gate;
+	try {
+		gate = await Gate.open({ dir: ledger, repo: dir, operatorTokenHashFile });
+	} catch (error) {
+		if (error?.code === "busy") return null;
+		throw error;
+	}
 	let reply;
 	let results;
 	try {
@@ -141,7 +210,9 @@ function recordMapResults(repo, evidence) {
 	for (const check of evidence.results) {
 		const spec = evidence.specs.find(spec => spec.name === check.name);
 		const name = spec?.station;
-		if (!name || evidence.table.pieces[name]?.command !== spec.run[2]) continue;
+		// A check row's command, or the own check a runtime row declares: stored under the row's name either way.
+		const row = evidence.table.pieces[name];
+		if (!name || (row?.command ?? row?.check?.command) !== spec.run[2]) continue;
 		saved[name] = { command: spec.run[2], result: check.result, exitCode: check.exitCode,
 			head: evidence.head, at: Date.now(), tail: check.output };
 	}
@@ -161,6 +232,7 @@ async function main([verb, branch, ...rest]) {
 
 	if (verb === "add") {
 		if (git(repo, "branch", "--show-current") !== "main") fail(`${repo} is not on main`);
+		if (existsSync(join(repo, ".crete/rulebook.json"))) closeSideDoor(repo);
 		mkdirSync(dirname(dir), { recursive: true });
 		git(repo, "clone", "-q", "--branch", "main", repo, dir);
 		git(dir, "checkout", "-q", "-b", branch);
@@ -193,36 +265,47 @@ async function main([verb, branch, ...rest]) {
 		const owner = rest[0] === "--owner";
 		const gate = rest[0] === "--" ? rest.slice(1) : [];
 		if (git(repo, "branch", "--show-current") !== "main") fail(`${repo} is not on main`);
-		const base = git(repo, "rev-parse", "main");
-		const governed = spawnSync("git", ["-C", repo, "cat-file", "-e", `${base}:.crete/rulebook.json`], { stdio: "ignore" }).status === 0;
-		const installsRules = !governed && spawnSync("git", ["-C", dir, "cat-file", "-e", `${branch}:.crete/rulebook.json`], { stdio: "ignore" }).status === 0;
-		if (installsRules && !owner) fail("installing the first rulebook is the owner's act: run crete-workspace owner init, then land <branch> --owner");
-		if (governed && gate.length > 0) fail(`${basename(repo)} is governed by its rulebook: land without a command, and Crete's gate checks the branch`);
-		if (!governed && !owner && gate.length === 0) fail("land runs a gate first: crete-workspace land <branch> -- <command> (or commit .crete/rulebook.json in the workspace and land --owner)");
-		if (!contains(dir, branch, base)) fail(`${branch} does not contain main: in the workspace, git pull --no-rebase origin main, then land (the gate must run on what lands)`);
-		refuseLoss("");
-		// The final fast-forward fails on uncommitted edits in the checkout to a file the branch changes, and a gate that
-		// already recorded a landing will not take the same commit again: refuse before the gate, not after it.
-		const touched = git(dir, "diff", "--name-only", `${base}..${branch}`).split("\n").filter(Boolean);
-		const blocking = touched.length ? git(repo, "status", "--porcelain", "--", ...touched) : "";
-		if (blocking) fail(`the checkout has uncommitted edits to files ${branch} changes; commit or move them first:\n${blocking}`);
-		let evidence;
-		if (governed || owner) evidence = await gateLand({ dir, branch, base, ledger: join(root, ".gate"), owner, bootstrap: !governed });
-		else if (spawnSync(gate[0], gate.slice(1), { cwd: dir, stdio: "inherit" }).status !== 0) fail("the gate failed: nothing landed");
-		refuseLoss(" after the gate");
-		git(repo, "fetch", "-q", dir, branch);
-		git(repo, "merge", "-q", "--ff-only", "FETCH_HEAD");
-		recordMapResults(repo, evidence);
-		remove();
-		if (evidence) {
-			for (const check of evidence.results) console.log(`${evidence.label(check)}: ${check.result} (${checkCount(check.output)})`);
-			console.log(`landed ${evidence.head}`);
-			console.log(`audit: ${evidence.audit}`);
-		} else {
-			const head = git(repo, "rev-parse", "main");
-			console.log(`command: passed (count not reported)\nlanded ${head}\naudit: git show --stat ${head}`);
+		// One turn: the branch on the main of this moment, through the gate, onto main. Another turn follows when
+		// another landing holds the gate, or moved main while this one's checks ran.
+		const deadline = Date.now() + LAND_WAIT_MS;
+		for (;;) {
+			const base = git(repo, "rev-parse", "main");
+			const governed = spawnSync("git", ["-C", repo, "cat-file", "-e", `${base}:.crete/rulebook.json`], { stdio: "ignore" }).status === 0;
+			const installsRules = !governed && spawnSync("git", ["-C", dir, "cat-file", "-e", `${branch}:.crete/rulebook.json`], { stdio: "ignore" }).status === 0;
+			if (installsRules && !owner) fail("installing the first rulebook is the owner's act: run crete-workspace owner init, then land <branch> --owner");
+			if (governed && gate.length > 0) fail(`${basename(repo)} is governed by its rulebook: land without a command, and Crete's gate checks the branch`);
+			if (!governed && !owner && gate.length === 0) fail("land runs a gate first: crete-workspace land <branch> -- <command> (or commit .crete/rulebook.json in the workspace and land --owner)");
+			refuseLoss("");
+			if (!contains(dir, branch, base)) await joinMain({ dir, branch, base });
+			// The final fast-forward fails on uncommitted edits in the checkout to a file the branch changes, and a gate
+			// that already recorded a landing will not take the same commit again: refuse before the gate, not after it.
+			const touched = git(dir, "diff", "--name-only", `${base}..${branch}`).split("\n").filter(Boolean);
+			const blocking = touched.length ? git(repo, "status", "--porcelain", "--", ...touched) : "";
+			if (blocking) fail(`the checkout has uncommitted edits to files ${branch} changes; commit or move them first:\n${blocking}`);
+			let evidence;
+			if (governed || owner) evidence = await gateLand({ dir, branch, base, ledger: join(root, ".gate"), owner, bootstrap: !governed });
+			else if (spawnSync(gate[0], gate.slice(1), { cwd: dir, stdio: "inherit" }).status !== 0) fail("the gate failed: nothing landed");
+			const waited = evidence === null;
+			if (!waited) refuseLoss(" after the gate");
+			if (!waited && git(repo, "rev-parse", "main") === base) {
+				git(repo, "fetch", "-q", dir, branch);
+				execFileSync("git", ["-C", repo, "merge", "-q", "--ff-only", "FETCH_HEAD"], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, CRETE_LANDING: "1" } });
+				if (governed || owner) closeSideDoor(repo);
+				recordMapResults(repo, evidence);
+				remove();
+				if (evidence) {
+					for (const check of evidence.results) console.log(`${evidence.label(check)}: ${check.result} (${checkCount(check.output)})`);
+					console.log(`landed ${evidence.head}`);
+					console.log(`audit: ${evidence.audit}`);
+				} else {
+					const head = git(repo, "rev-parse", "main");
+					console.log(`command: passed (count not reported)\nlanded ${head}\naudit: git show --stat ${head}`);
+				}
+				return;
+			}
+			if (Date.now() > deadline) fail(`${branch} did not land in ${LAND_WAIT_MS / 60_000} minutes: ${waited ? "another landing holds the gate" : "main kept moving while its checks ran"}; the work is kept, land again`);
+			if (waited) await new Promise((resolve) => setTimeout(resolve, 500));
 		}
-		return;
 	}
 	refuseLoss("");
 	const tip = git(dir, "rev-parse", "HEAD");

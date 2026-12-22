@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+## 1.4.0 (2026-12-21)
+
+- Clicking a box in the view, or a part listed in a folder's box, shows its API: every
+  function other code can call, with its call and what its author says it does, and
+  apart from them the ones only its own files use. Agents get the same from
+  `/api?piece=NAME` and the MCP tool `crete_api`. `/page` boxes name their `piece`
+  instead of carrying `pins`.
+- Pins carry `signature`, `says` and `inner`, and exported JavaScript functions are pins.
+  A function several files of one piece export is one pin.
+- A page is drawn top to bottom when that is clearly easier to read than left to right,
+  and the key moved into the side panel.
+- In a governed repository `crete-workspace` keeps a git hook in the checkout that refuses
+  every move of `main` but a landing or a pull of what `origin/main` already holds.
+- The view unfolds a folder in place: double-clicking it draws a frame around the
+  folders one step below it, each a box saying what it does, wired to the rest of
+  the page. `/page` and `crete_page` take `expand`; boxes carry `expanded`,
+  `parent` and, for a folder of several blocks, `parts`. A key says
+  what each fill, outline, shape and line means; a part that keeps data is an
+  ellipse and a check a diamond.
+- A runtime row may declare its own check, `"check": { "command": "...", "safe": true }`,
+  for tests that live beside its code. It guards exactly that row and changes no
+  other rule. The view lists it among the box's checks, named by the piece, and
+  measures it like a check row's command. The gate runs it when a changed path is
+  owned by that piece.
+- `crete-workspace land` brings main into the branch itself when main moved on and
+  the two sides changed different pieces; the gate checks that merge. Two changes to
+  one piece, the table or the rulebook are refused by name. `land` waits its turn
+  while another landing holds the gate, and starts again when main moved during its
+  checks. The gate exports `touchedPieces`.
+- Rust edges inside test-only code have phase `test`: an item carrying `#[cfg(test)]`
+  or `#[cfg(all(test, ...))]`, everything nested in it, and `#[test]` functions. A
+  crate used only by tests no longer needs a runtime permission. Other `cfg` is not
+  evaluated. An out-of-line `#[cfg(test)] mod tests;` file keeps its own phase.
+- The Rust reader reads the programs that `std::process::Command::new` and
+  `tokio::process::Command::new` start, with the Node reader's program identities.
+  An operand it cannot read is `computed`. A project whose Rust code starts
+  programs must now declare them in `external.programs`.
+
 ## 1.3.0 (2026-12-21)
 
 The kit release: the gate, the workspace CLI (`crete-workspace`), the gate-facing protocol, the agent skill and the method documents are public beside the checker, adoptable from a clone of this repository alone.

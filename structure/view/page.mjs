@@ -1,6 +1,7 @@
 // Browser side of the owner's view, drawn like his whiteboard: a white, hand-drawn Excalidraw page with plain boxes,
-// folders as frames listing the parts inside, and arrows in the direction data flows, named for the data. ELK places
-// the boxes; the page decides nothing about state, which comes from the server.
+// folders as frames listing the parts inside, and arrows in the direction data flows, named for the data. A folder
+// unfolds in place into a frame around its own boxes. ELK places the boxes; the page decides nothing about state,
+// which comes from the server. The side panel is the key until a chip is picked, then that chip's data sheet and API.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { Excalidraw, convertToExcalidrawElements, viewportCoordsToSceneCoords } from 'https://esm.sh/@excalidraw/excalidraw@0.18.0?external=react,react-dom';
@@ -9,7 +10,7 @@ import ELK from 'https://esm.sh/elkjs@0.9.3/lib/elk.bundled.js';
 const elk = new ELK();
 const $ = id => document.getElementById(id);
 const detail = $('detail');
-let api, data, placed, layoutKey, traced, picked;
+let api, data, placed, layoutKey, traced, picked, sheet;
 
 // Fill = measured checks, in Excalidraw's own palette. Ink is the whiteboard's.
 const INK = '#1e1e1e', GREY = '#868e96', TRACE = '#e8590c', PICK = '#1971c2', WORK = '#9c36b5', PLAN = '#0c8599', GONE = '#e03131';
@@ -18,11 +19,16 @@ const KIND = {
   module: 'folder', logic: 'pure logic', programs: 'runs programs', model: 'calls an AI model', screen: 'draws a screen',
   service: 'serves the network', storage: 'database / storage', check: 'check', part: 'part', outside: 'outside this folder',
 };
-const FONT = 5, SIZE = 16, SMALL = 14, CHAR = 0.56, BOX = 230, ROW = 34, SHOWN = 8;
+const FIT = { fitToViewport: true, viewportZoomFactor: 0.88, maxZoom: 1, animate: false };
+const FONT = 5, SIZE = 20, SMALL = 18, CHAR = 0.56, BOX = 250, ROW = 36, SHOWN = 8;
 const codeLabel = label => label === 'import' || label === 'launch';
 const unique = list => [...new Set(list)];
 const param = name => new URLSearchParams(location.search).get(name);
 const folderParam = () => param('folder') ?? '.';
+// Folders unfolded in place, kept in the address (`open=a,b`) so a page can be shared as it is drawn.
+const unfolded = () => (param('open') ?? '').split(',').filter(Boolean);
+const groupId = folder => 'group:' + folder;
+const leaf = folder => folder.split('/').at(-1);
 const textWidth = (text, size) => text.length * size * CHAR;
 const short = names => names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', ');
 
@@ -41,8 +47,9 @@ function workLine(entry) {
 
 function title(box) {
   const where = box.folder === '.' ? data.repo : box.folder;
-  return box.self ? "this folder's own files" : box.own ? where + "'s own files" : box.outside ? where : box.folder.split('/').at(-1);
+  return box.self ? "this folder's own files" : box.expanded ? leaf(where) + "'s own files" : box.own ? where + "'s own files" : box.outside ? where : leaf(box.folder);
 }
+const groupTitle = box => `${box.folder === '.' ? data.repo : leaf(box.folder)}   (double-click here to fold)`;
 
 function wrap(text, size, room) {
   const lines = [];
@@ -54,24 +61,38 @@ function wrap(text, size, room) {
   return lines.length > 3 ? [...lines.slice(0, 2), lines[2] + '…'] : lines;
 }
 
-// What a box says: its name, then what it does. A folder of several parts is a frame listing them instead.
+// What a box says: its name, then what it does. A folder of several parts is a frame listing them instead, and a
+// check, drawn as a diamond with little room, says its name only (what it does is in the panel).
 function words(box) {
   const mark = box.proposed ? ['(proposed)'] : box.removed ? ['(to be removed)'] : [];
+  if (box.kind === 'check') return [...wrap(title(box), SMALL, BOX * 0.55), ...mark].join('\n');
   if (box.outside || box.kind === 'module') return [title(box), ...mark].join('\n');
   return [title(box), ...wrap(box.does ?? '(what it does: not written yet)', SMALL, BOX - 30), ...mark].join('\n');
 }
 
+// The shape says what a box is: a part that keeps data is an ellipse, a check a diamond, any other part a rectangle.
+// The round ones need more room for the same words.
+const shapeOf = box => box.outside || box.kind === 'module' ? 'rectangle' : box.kind === 'storage' ? 'ellipse' : box.kind === 'check' ? 'diamond' : 'rectangle';
+const ROOM = { rectangle: [1, 1], ellipse: [1.3, 1.7], diamond: [1.15, 2] };
+
+function size(box) {
+  if (box.kind === 'module') return { width: BOX, height: 48 + (Math.min(box.blocks.length, SHOWN) + (box.blocks.length > SHOWN ? 1 : 0)) * ROW };
+  const [wide, tall] = ROOM[shapeOf(box)];
+  return { width: BOX * wide, height: Math.max(56, 22 + words(box).split('\n').length * SMALL * 1.35) * tall };
+}
+
+// A folder unfolded in place is a frame (`group`) around the boxes one step below it; the pieces that own the folder
+// itself are one more box inside it.
 function nodes() {
   const out = [];
   for (const box of data.boxes) {
-    if (box.kind === 'module') {
-      const rows = Math.min(box.blocks.length, SHOWN) + (box.blocks.length > SHOWN ? 1 : 0);
-      out.push({ id: box.folder, box, width: BOX, height: 48 + rows * ROW });
-    } else {
-      const lines = words(box).split('\n').length;
-      out.push({ id: box.folder, box, width: BOX, height: Math.max(56, 22 + lines * SMALL * 1.35) });
-    }
+    const parent = box.parent && groupId(box.parent);
+    if (!box.expanded) { out.push({ id: box.folder, box, parent, ...size(box) }); continue; }
+    out.push({ id: groupId(box.folder), group: box, parent });
+    if (box.pieces.length) out.push({ id: box.folder, box, parent: groupId(box.folder), ...size(box) });
   }
+  const ids = new Set(out.map(node => node.id));
+  for (const node of out) if (!ids.has(node.parent)) node.parent = undefined;
   for (const box of data.boxes) {
     for (const [side, names] of [['in', box.ins], ['out', box.outs]]) {
       for (const name of names) {
@@ -100,47 +121,92 @@ function wires() {
 
 async function layOut() {
   const list = nodes(), edges = wires();
-  const key = JSON.stringify([data.folder, list.map(node => [node.id, node.width, node.height]), edges.map(edge => [edge.from, edge.to, edge.names])]);
-  if (key === layoutKey) { placed.nodes.forEach(node => { if (node.box) node.box = data.boxes.find(box => box.folder === node.id); }); return; }
+  const key = JSON.stringify([data.folder, list.map(node => [node.id, node.parent, node.width, node.height]), edges.map(edge => [edge.from, edge.to, edge.names])]);
+  if (key === layoutKey) {
+    const fresh = new Map(data.boxes.map(box => [box.folder, box]));
+    placed.nodes.forEach(node => { if (node.box) node.box = fresh.get(node.box.folder); if (node.group) node.group = fresh.get(node.group.folder); });
+    return;
+  }
   layoutKey = key;
-  const graph = await elk.layout({
+  const child = node => node.group ? {
+    id: node.id, children: list.filter(other => other.parent === node.id).map(child),
+    layoutOptions: { 'elk.padding': '[top=50,left=22,bottom=22,right=22]', 'elk.nodeSize.constraints': 'MINIMUM_SIZE', 'elk.nodeSize.minimum': `(${Math.round(textWidth(groupTitle(node.group), SIZE)) + 40},72)` },
+  } : {
+    id: node.id, width: node.width, height: node.height, ...(node.side && { layoutOptions: { 'elk.layered.layering.layerConstraint': node.side === 'in' ? 'FIRST' : 'LAST' } }),
+  };
+  // Wires that cross a frame are routed in straight runs with corners: ELK's curves do not hold across frames.
+  const framed = list.some(node => node.group);
+  const arrange = direction => elk.layout({
     id: 'page',
     layoutOptions: {
-      'elk.algorithm': 'layered', 'elk.direction': 'RIGHT', 'elk.edgeRouting': 'SPLINES',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '110', 'elk.spacing.nodeNode': '44', 'elk.spacing.edgeEdge': '14',
+      'elk.algorithm': 'layered', 'elk.direction': direction, 'elk.edgeRouting': framed ? 'ORTHOGONAL' : 'SPLINES', 'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '46', 'elk.spacing.nodeNode': '40', 'elk.spacing.edgeEdge': '14',
       'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX', 'elk.edgeLabels.inline': 'true',
     },
-    children: list.map(({ id, width, height, side }) => ({
-      id, width, height, ...(side && { layoutOptions: { 'elk.layered.layering.layerConstraint': side === 'in' ? 'FIRST' : 'LAST' } }),
-    })),
+    children: list.filter(node => !node.parent).map(child),
     edges: edges.map((edge, i) => ({
       id: 'e' + i, sources: [edge.from], targets: [edge.to],
       labels: edge.port ? [] : [{ text: short(edge.names), width: textWidth(short(edge.names), 13) + 8, height: 18 }],
     })),
   });
+  // Left to right is the reading order, unless a long chain of boxes would shrink it well below what top to bottom shows.
+  const canvas = $('canvas').getBoundingClientRect();
+  const scale = drawing => Math.min(canvas.width / drawing.width, canvas.height / drawing.height, 1);
+  const across = await arrange('RIGHT');
+  const tall = scale(across) < 0.6 ? await arrange('DOWN') : across;
+  const down = scale(tall) > scale(across) * 1.25, graph = down ? tall : across;
+  // ELK places a box relative to the frame around it, and a wire relative to the frame it names as its container.
+  const at = new Map(), origin = new Map([['page', { x: 0, y: 0 }]]);
+  const walk = (children, dx, dy, depth) => {
+    for (const item of children) {
+      const x = dx + item.x, y = dy + item.y;
+      origin.set(item.id, { x, y });
+      at.set(item.id, { ...list.find(node => node.id === item.id), x, y, width: item.width, height: item.height, depth });
+      if (item.children) walk(item.children, x, y, depth + 1);
+    }
+  };
+  walk(graph.children, 0, 0, 0);
+  const drawn = new Map(graph.edges.map(edge => [edge.id, edge]));
   placed = {
-    nodes: new Map(graph.children.map(child => [child.id, { ...list.find(node => node.id === child.id), x: child.x, y: child.y }])),
-    edges: graph.edges.map((edge, i) => {
-      const { startPoint, bendPoints = [], endPoint } = edge.sections[0];
-      return { ...edges[i], points: [startPoint, ...bendPoints, endPoint], label: edge.labels[0] };
+    nodes: at, framed, down,
+    edges: edges.flatMap((edge, i) => {
+      const line = drawn.get('e' + i);
+      if (!line?.sections?.length) return [];
+      const { x, y } = origin.get(line.container) ?? origin.get('page');
+      const move = point => ({ ...point, x: point.x + x, y: point.y + y });
+      const points = line.sections.flatMap(({ startPoint, bendPoints = [], endPoint }) => [startPoint, ...bendPoints, endPoint]).map(move);
+      return [{ ...edge, points, label: line.labels?.[0] && move(line.labels[0]) }];
     }),
   };
 }
 
-// Focus: following a piece of data lights its wires; picking a box lights the box and every wire in or out of it.
-// Everything else goes faint.
+// Focus: following a piece of data lights its wires; picking a box lights the box and every wire in or out of it;
+// picking an unfolded folder's frame lights every wire of the boxes inside it. Everything else goes faint.
 const focused = () => traced || picked;
-const lit = edge => traced ? edge.names.includes(traced) : edge.from === picked || edge.to === picked;
+const inside = (id, frame) => {
+  for (let node = placed.nodes.get(id); node?.parent; node = placed.nodes.get(node.parent)) if (node.parent === frame) return true;
+  return false;
+};
+const ends = (edge, id) => edge.from === id || edge.to === id || inside(edge.from, id) || inside(edge.to, id);
+const lit = edge => traced ? edge.names.includes(traced) : ends(edge, picked);
 
 function touched(id) {
-  return !focused() || id === picked && !traced || placed.edges.some(edge => lit(edge) && (edge.from === id || edge.to === id));
+  return !focused() || !traced && (id === picked || inside(id, picked)) || placed.edges.some(edge => lit(edge) && ends(edge, id));
 }
 
 function elements() {
   const out = [];
   const label = (text, size, colour = INK) => ({ text, fontSize: size, fontFamily: FONT, strokeColor: colour });
-  for (const node of placed.nodes.values()) {
+  const all = [...placed.nodes.values()];
+  // Frames first, the outer ones before the inner, so every box is drawn over the frame around it.
+  for (const node of [...all.filter(item => item.group).sort((a, b) => a.depth - b.depth), ...all.filter(item => !item.group)]) {
     const opacity = touched(node.id) ? 100 : 30;
+    if (node.group) {
+      const on = picked === node.id;
+      out.push({ type: 'rectangle', x: node.x, y: node.y, width: node.width, height: node.height, opacity, backgroundColor: node.depth % 2 ? '#ffffff' : '#f8f9fa', fillStyle: 'solid', strokeColor: on ? PICK : GREY, strokeWidth: on ? 3 : 1.5, roundness: { type: 3 } });
+      out.push({ type: 'text', x: node.x + 16, y: node.y + 14, text: groupTitle(node.group), fontSize: SIZE, fontFamily: FONT, strokeColor: INK, opacity });
+      continue;
+    }
     if (node.side) {
       const colour = traced === node.name ? TRACE : node.side === 'in' ? '#1971c2' : '#2f9e44';
       out.push({ type: 'rectangle', x: node.x, y: node.y, width: node.width, height: node.height, strokeColor: colour, roundness: { type: 3 }, opacity, label: label(node.name, SMALL, colour) });
@@ -153,7 +219,7 @@ function elements() {
       fontSize: 13, fontFamily: FONT, strokeColor: WORK, opacity,
     }));
     const frame = {
-      type: 'rectangle', x: node.x, y: node.y, width: node.width, height: node.height, opacity,
+      type: shapeOf(box), x: node.x, y: node.y, width: node.width, height: node.height, opacity,
       backgroundColor: FILL[box.status], fillStyle: 'solid', strokeColor: stroke, strokeWidth: picked === box.folder || box.proposed || box.removed ? 3 : 1.5,
       strokeStyle: box.outside || box.proposed || box.removed || box.status === 'unwatched' ? 'dashed' : 'solid',
     };
@@ -163,10 +229,10 @@ function elements() {
     }
     out.push(frame);
     out.push({ type: 'text', x: node.x + 12, y: node.y + 10, text: `${title(box)}  (${box.blocks.length} parts)${box.proposed ? '  proposed' : box.removed ? '  to be removed' : ''}`, fontSize: SIZE, fontFamily: FONT, opacity });
-    const rows = box.blocks.slice(0, SHOWN).concat(box.blocks.length > SHOWN ? [`+${box.blocks.length - SHOWN} more: double-click`] : []);
+    const rows = box.blocks.slice(0, SHOWN).concat(box.blocks.length > SHOWN ? [`+${box.blocks.length - SHOWN} more`] : []);
     rows.forEach((name, i) => out.push({
       type: 'rectangle', x: node.x + 14, y: node.y + 42 + i * ROW, width: node.width - 28, height: ROW - 8, opacity,
-      backgroundColor: '#ffffff', fillStyle: 'solid', strokeColor: INK, label: label(name, 13),
+      backgroundColor: '#ffffff', fillStyle: 'solid', strokeColor: INK, label: label(name, 16),
     }));
   }
   const front = [];
@@ -176,7 +242,7 @@ function elements() {
     const arrow = {
       type: 'arrow', x: first.x, y: first.y, points: edge.points.map(point => [point.x - first.x, point.y - first.y]),
       strokeColor: on ? TRACE : edge.proposed ? PLAN : INK, strokeWidth: on || edge.proposed ? 3 : 1.5, strokeStyle: edge.port || edge.confirmed ? 'solid' : 'dashed',
-      opacity: focused() && !on ? 20 : 100, roundness: { type: 2 }, endArrowhead: 'arrow', startArrowhead: null,
+      opacity: focused() && !on ? 20 : 100, roundness: placed.framed ? null : { type: 2 }, endArrowhead: 'arrow', startArrowhead: null,
     };
     const name = edge.label && { type: 'text', x: edge.label.x + 4, y: edge.label.y, text: edge.label.text, fontSize: 13, fontFamily: FONT, strokeColor: on ? TRACE : edge.proposed ? PLAN : '#495057', opacity: focused() && !on ? 25 : 100 };
     (on ? front : out).push(arrow, ...(name ? [name] : []));
@@ -227,11 +293,63 @@ function checkLine(check) {
   return `${check.name}: ${check.running ? 'checking now' : check.safe ? 'waiting' : 'not run here (may cost or need setup)'}`;
 }
 
-// One public function: what it takes and gives, by type, and any type the checker could not resolve.
-const typeName = type => type.replace(/^builtin:/, '').split('::').at(-1);
-function pinLine(pin) {
-  const line = `${pin.fn}(${pin.takes.map(typeName).join(', ')})${pin.gives.length ? ' → ' + pin.gives.map(typeName).join(', ') : ''}`;
-  return pin.unresolved?.length ? `${line}  ⚠ unresolved: ${pin.unresolved.join(', ')}` : line;
+// A piece's API: the functions other pieces can call, by the module or type they belong to, then those only its own
+// files use. Built once per piece and commit, so what was typed in its search stays while the page refreshes.
+const sheets = new Map();
+function functions(parent, pins) {
+  const groups = Map.groupBy(pins, pin => pin.fn.split('::').slice(0, -1).join('::'));
+  for (const [group, members] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+    const section = append(parent, 'div');
+    if (group) append(section, 'h4', group);
+    for (const pin of members) {
+      const row = append(section, 'div');
+      row.className = 'fn';
+      row.dataset.text = `${pin.fn} ${pin.signature} ${pin.says ?? ''}`.toLowerCase();
+      const call = append(row, 'code');
+      append(call, 'b', pin.fn.split('::').at(-1));
+      call.append(pin.signature);
+      if (pin.says) append(row, 'p', pin.says);
+    }
+  }
+}
+function apiOf(piece) {
+  const key = data.head + piece;
+  if (sheets.has(key)) return sheets.get(key);
+  const node = document.createElement('div');
+  node.className = 'api';
+  sheets.set(key, node);
+  append(node, 'h3', 'API');
+  fetch(`/api?${new URLSearchParams({ piece })}`).then(response => response.json()).then(found => {
+    if (found.error) return append(node, 'p', 'not in the code yet');
+    const { functions: open, inner } = found;
+    node.firstChild.textContent = `API: what others can call (${open.length})`;
+    if (!open.length) append(node, 'p', 'No function other code can call. It is used by running it or through its files.');
+    if (open.length + inner.length > 8) {
+      const search = append(node, 'input');
+      search.placeholder = 'Find a function';
+      search.oninput = () => {
+        const wanted = search.value.toLowerCase();
+        for (const row of node.querySelectorAll('.fn')) row.hidden = !row.dataset.text.includes(wanted);
+        for (const heading of node.querySelectorAll('h4')) heading.parentNode.hidden = !heading.parentNode.querySelector('.fn:not([hidden])');
+      };
+    }
+    functions(node, open);
+    if (!inner.length) return;
+    const details = append(node, 'details');
+    append(details, 'summary', `Inside only (${inner.length}): used by its own files`);
+    functions(details, inner);
+  });
+  return node;
+}
+
+// One part of a folder's box, picked from the drawing or the panel: what it does and its API, without leaving the page.
+function partPanel(box) {
+  const part = box.parts.find(item => item.name === sheet);
+  append(detail, 'small', `part of ${title(box)}`);
+  append(detail, 'h2', part.name);
+  append(detail, 'p', part.does ?? 'What it does is not written yet.');
+  append(append(detail, 'section'), 'button', `‹ Back to ${title(box)}`).onclick = () => { sheet = null; paint(); };
+  detail.append(apiOf(part.name));
 }
 
 const MARK = { true: '✓', false: '○' };
@@ -261,37 +379,100 @@ function proposalsList() {
   for (const { name, status } of data.proposals) append(append(detail, 'section'), 'button', `${name} · ${status}`).onclick = () => show(name);
 }
 
+// The key: what each fill, outline, shape and line means, drawn from the same colours the page uses.
+function key() {
+  const svg = body => `<svg width="34" height="18" viewBox="0 0 34 18">${body}</svg>`;
+  const rect = (fill, stroke = INK, dash = '', wide = 1.5) => svg(`<rect x="3" y="2.5" width="28" height="13" rx="2" fill="${fill}" stroke="${stroke}" stroke-width="${wide}" stroke-dasharray="${dash}"/>`);
+  const line = (stroke, dash = '', wide = 1.5) => svg(`<path d="M2 9H27M22 5l6 4-6 4" fill="none" stroke="${stroke}" stroke-width="${wide}" stroke-dasharray="${dash}"/>`);
+  const pill = stroke => svg(`<rect x="3" y="3.5" width="28" height="11" rx="5.5" fill="#fff" stroke="${stroke}" stroke-width="1.5"/>`);
+  const sections = [
+    ['Fill: what its checks say', [
+      [rect(FILL.passed), 'its checks passed'], [rect(FILL.failed), 'a check failed'], [rect(FILL.unmeasured), 'not measured yet'], [rect(FILL.unwatched, INK, '4 3'), 'nothing checks it'],
+    ]],
+    ['Outline', [
+      [rect('#fff'), 'built: its files exist'], [rect('#fff', PLAN, '4 3', 2.5), 'a proposal adds it'], [rect('#fff', GONE, '4 3', 2.5), 'a proposal removes it'],
+      [rect('transparent', '#adb5bd', '4 3'), 'outside this page'], [rect('#fff', PICK, '', 2.5), 'the box you clicked'],
+    ]],
+    ['Shape: what it is', [
+      [rect('#fff'), 'a part: one piece of code'],
+      [svg(`<ellipse cx="17" cy="9" rx="14" ry="6.5" fill="#fff" stroke="${INK}" stroke-width="1.5"/>`), 'a part that keeps data (uses a database)'],
+      [svg(`<path d="M17 1.5 31 9 17 16.5 3 9Z" fill="#fff" stroke="${INK}" stroke-width="1.5"/>`), 'a check'],
+      [svg(`<rect x="2" y="1.5" width="30" height="15" rx="2" fill="#f8f9fa" stroke="${GREY}" stroke-width="1.5"/><rect x="6" y="6" width="9" height="6" fill="#fff" stroke="${INK}"/><rect x="19" y="6" width="9" height="6" fill="#fff" stroke="${INK}"/>`), 'a folder: double-click to unfold it here'],
+      [pill('#1971c2'), 'data coming in from outside'], [pill('#2f9e44'), 'data delivered to the outside'],
+    ]],
+    ['Arrows: where data goes', [
+      [line(INK), 'the code confirms it'], [line(INK, '4 3'), 'declared in the table only'], [line(PLAN, '4 3', 2.5), 'a proposal adds it'], [line(TRACE, '', 2.5), 'the data or box you follow'],
+    ]],
+    ['Purple above a box: work under way', [
+      ['⚒', 'someone is changing its files'], ['⏳', 'their change is at the gate'], ['✗', 'the gate refused it'], ['↻', 'main moved: land again'],
+    ]],
+  ];
+  const node = document.createElement('div');
+  node.id = 'key';
+  for (const [heading, rows] of sections) {
+    append(node, 'h3', heading);
+    for (const [mark, meaning] of rows) {
+      const row = append(node, 'p');
+      append(row, 'span').innerHTML = mark;
+      row.append(meaning);
+    }
+  }
+  return node;
+}
+const KEY = key();
+
+// An unfolded folder's frame: what is inside it, and the two ways on.
+function folderPanel(box) {
+  append(detail, 'small', 'folder, unfolded here');
+  append(detail, 'h2', box.folder === '.' ? data.repo : leaf(box.folder));
+  const section = append(detail, 'section');
+  append(section, 'button', 'Fold it').onclick = () => fold(box.folder, false);
+  append(section, 'button', 'Open as its own page').onclick = () => go(box.folder);
+  list('Boxes inside', data.boxes.filter(item => item.parent === box.folder).map(item => leaf(item.folder)));
+}
+
 // The side panel: how to read the page, or the picked box's measured details.
 function inspect() {
   detail.replaceChildren();
-  const box = data.boxes.find(item => item.folder === picked);
+  const node = picked && placed.nodes.get(picked);
+  if (node?.group) return folderPanel(node.group);
+  const box = node?.box;
   if (!box && data.proposal) return plan();
   if (!box) {
-    append(detail, 'small', 'read left to right');
+    append(detail, 'small', placed.down ? 'read top to bottom' : 'read left to right');
     append(detail, 'h2', data.folder === '.' ? data.repo : data.folder.split('/').at(-1));
-    append(detail, 'p', 'Each box is a folder of the code. Data comes in on the left (blue), flows along the arrows, and leaves on the right (green). Click a box to focus on it: its wires light up and everything else goes faint. Click an input, output or arrow label to follow that data. Click it again or on empty space to clear. Double-click a folder to open it.');
-    const key = append(detail, 'div');
-    key.className = 'key';
-    for (const [status, meaning] of [['passed', 'its checks passed'], ['failed', 'a check failed'], ['unmeasured', 'not measured yet'], ['unwatched', 'nothing checks it (dashed)']]) {
-      const line = append(key, 'p');
-      append(line, 'span').style.background = FILL[status];
-      line.append(meaning);
-    }
-    append(detail, 'p', 'Solid arrow: confirmed by the code, whose public functions take the data\'s type from where the arrow starts. Dashed: declared in the table, not confirmed by the code.');
-    append(detail, 'p', 'Purple above a box: work under way on it, measured from the workspaces. ⚒ someone is changing its files (named by their branch), ⏳ their change is at the gate, ✗ the gate refused it, ↻ main moved before it could land.');
+    append(detail, 'p', 'Each box is a chip: a folder of the code. Data comes in (blue), flows along the arrows, and goes out (green). Click a chip, or a part listed in one, to see its API: what other code can call on it. Click an input, output or arrow label to follow that data. Click empty space to clear.');
+    append(detail, 'p', 'Double-click a folder to unfold it here; double-click its frame to fold it again.');
     if (data.everyone.length) { append(detail, 'h3', 'Every box here reads'); buttons(data.everyone); }
     proposalsList();
+    detail.append(KEY);
     return;
   }
+  if (sheet && box.parts?.some(part => part.name === sheet)) return partPanel(box);
   append(detail, 'small', KIND[box.kind]);
   append(detail, 'h2', title(box));
   if (box.does) append(detail, 'p', box.does);
   else if (!box.outside && box.kind !== 'module') append(detail, 'p', 'What it does is not written yet.');
-  if (box.open) append(detail, 'button', 'Open this folder').onclick = () => go(box.folder);
+  if (box.open && !box.self) {
+    const section = append(detail, 'section');
+    if (!box.outside && !box.expanded) append(section, 'button', 'Unfold here').onclick = () => fold(box.folder, true);
+    append(section, 'button', 'Open as its own page').onclick = () => go(box.folder);
+  }
   const named = side => unique(placed.edges.filter(edge => edge[side] === box.folder).flatMap(edge => edge.names)).sort();
   append(detail, 'h3', 'Takes in'); buttons(named('to'));
   append(detail, 'h3', 'Gives out'); buttons(named('from'));
   if (box.outside) return;
+  if (box.piece) detail.append(apiOf(box.piece));
+  if (box.kind === 'module') {
+    append(detail, 'h3', `Parts inside (${box.parts.length}): click one for its API`);
+    for (const part of box.parts) {
+      const button = append(detail, 'button');
+      button.className = 'part';
+      append(button, 'b', part.name);
+      if (part.does) button.append(': ' + part.does);
+      button.onclick = () => { sheet = part.name; paint(); };
+    }
+  }
   append(detail, 'h3', 'Checks');
   if (!box.checks.length) append(detail, 'p', 'nothing checks this');
   for (const check of box.checks) append(detail, 'p', checkLine(check));
@@ -300,13 +481,7 @@ function inspect() {
     const gate = entry.gate ? ` · gate: ${entry.gate.state}${entry.gate.reason ? ` (${entry.gate.reason})` : ''}` : '';
     append(detail, 'p', `${workLine(entry)} · ${entry.files.length} ${entry.files.length === 1 ? 'file' : 'files'} · changed ${ago(entry.at)}${gate}`);
   }
-  if (box.kind === 'module') list('Parts inside', box.blocks);
   if (box.rust) { append(detail, 'h3', 'Purity'); append(detail, 'p', `${box.pure} of ${box.rust} Rust ${box.rust === 1 ? 'block' : 'blocks'} proven pure`); }
-  if (box.pins.length) {
-    append(detail, 'h3', `Public functions (${box.pins.length}, read from the code)`);
-    for (const pin of box.pins.slice(0, 40)) append(detail, 'code', pinLine(pin));
-    if (box.pins.length > 40) append(detail, 'p', `+${box.pins.length - 40} more`);
-  }
   const wires = side => data.arrows.filter(arrow => arrow[side] === box.folder).flatMap(arrow => arrow.labels.filter(label => !codeLabel(label)).map(label => `${label} ${side === 'to' ? 'from' : 'to'} ${arrow[side === 'to' ? 'from' : 'to'].split('/').at(-1)}: ${arrow.confirmed.includes(label) ? 'confirmed by the code' : 'declared only'}`));
   list('Data links', [...wires('to'), ...wires('from')]);
   list('Files', box.paths);
@@ -322,21 +497,54 @@ function paint() {
   inspect();
 }
 
+// `fit` shows the whole page, or, given a folder unfolded on it, that folder's frame.
 async function load(fit) {
-  const proposal = param('proposal');
-  const next = await (await fetch(`/page?folder=${encodeURIComponent(folderParam())}${proposal ? '&proposal=' + encodeURIComponent(proposal) : ''}`)).json();
+  const proposal = param('proposal'), open = unfolded();
+  const query = new URLSearchParams({ folder: folderParam(), ...(proposal && { proposal }), ...(open.length && { expand: open.join(',') }) });
+  const next = await (await fetch(`/page?${query}`)).json();
   if (next.error) { $('trail').textContent = next.error; return; }
   data = next;
-  if (picked && !data.boxes.some(box => box.folder === picked)) picked = null;
   await layOut();
+  if (picked && !placed.nodes.has(picked)) picked = null;
   trail();
   paint();
-  if (fit) api.scrollToContent(undefined, { fitToContent: true, animate: false });
+  if (!fit) return;
+  // Excalidraw names the elements itself, so the frame is found by where it was drawn.
+  const at = typeof fit === 'string' && placed.nodes.get(groupId(fit));
+  const frame = at && api.getSceneElements().find(element => element.type === 'rectangle' && element.x === at.x && element.y === at.y && element.width === at.width && element.height === at.height);
+  api.scrollToContent(frame || undefined, FIT);
 }
 
-function address(folder, proposal) {
-  const query = new URLSearchParams({ ...(folder !== '.' && { folder }), ...(proposal && { proposal }) }).toString();
+function address(folder, proposal, open = []) {
+  const query = new URLSearchParams({ ...(folder !== '.' && { folder }), ...(proposal && { proposal }), ...(open.length && { open: open.join(',') }) }).toString();
   return query ? '/?' + query : '/';
+}
+
+// Unfold a folder in place, or fold it and everything unfolded inside it. Back undoes it.
+function fold(folder, on) {
+  const open = unfolded().filter(other => other !== folder && (on || !other.startsWith(folder + '/')));
+  traced = picked = null;
+  history.pushState(null, '', address(folderParam(), param('proposal'), on ? [...open, folder] : open));
+  return load(on ? folder : true);
+}
+
+// Every folder on the page unfolded, and each folder that shows inside it, until only parts are left.
+async function unfoldAll() {
+  traced = picked = null;
+  history.pushState(null, '', location.href);
+  for (let round = 0; round < 12; round++) {
+    const more = data.boxes.filter(box => !box.outside && !box.self && box.open && !box.expanded).map(box => box.folder);
+    if (!more.length) break;
+    history.replaceState(null, '', address(folderParam(), param('proposal'), [...unfolded(), ...more]));
+    await load(false);
+  }
+  api.scrollToContent(undefined, FIT);
+}
+
+function foldAll() {
+  traced = picked = null;
+  history.pushState(null, '', address(folderParam(), param('proposal')));
+  load(true);
 }
 
 function go(folder) {
@@ -347,12 +555,13 @@ function go(folder) {
 
 function show(proposal) {
   traced = picked = null;
-  history.pushState(null, '', address(folderParam(), proposal));
+  history.pushState(null, '', address(folderParam(), proposal, unfolded()));
   load(true);
 }
 
 const within = (point, x, y, width, height) => point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height;
-const nodeAt = point => [...placed.nodes.values()].find(node => within(point, node.x, node.y, node.width, node.height));
+// The innermost thing under the point: a box before the frame around it.
+const nodeAt = point => [...placed.nodes.values()].filter(node => within(point, node.x, node.y, node.width, node.height)).sort((a, b) => a.width * a.height - b.width * b.height)[0];
 
 // A click on an input, output or arrow label follows that data; on a box picks it; on empty space clears both.
 function click(event) {
@@ -362,16 +571,30 @@ function click(event) {
   const edge = placed.edges.find(item => item.label && within(point, item.label.x, item.label.y, item.label.width, item.label.height));
   if (node?.side) traced = node.name === traced ? null : node.name;
   else if (edge) traced = edge.names[0] === traced ? null : edge.names[0];
-  else if (node) { picked = node.id === picked ? null : node.id; traced = null; }
+  else if (node) {
+    // A row of a folder's box is one of its parts.
+    const row = node.box?.kind === 'module' ? Math.floor((point.y - node.y - 42) / ROW) : -1;
+    const part = row >= 0 && row < SHOWN ? node.box.blocks[row] : undefined;
+    if (part && !(node.id === picked && part === sheet)) { picked = node.id; sheet = part; }
+    else { picked = node.id === picked ? null : node.id; sheet = null; }
+    traced = null;
+  }
   else traced = picked = null;
   paint();
 }
 
+// A double-click unfolds a folder where it stands, folds an unfolded folder's frame, and opens the page of a folder
+// outside this one.
 function open(event) {
-  const box = nodeAt(viewportCoordsToSceneCoords(event, api.getAppState()))?.box;
-  if (box && !box.self && (box.open || box.outside)) go(box.folder);
+  const node = nodeAt(viewportCoordsToSceneCoords(event, api.getAppState())), box = node?.box ?? node?.group;
+  if (!box || box.self) return;
+  if (node.group) fold(box.folder, false);
+  else if (box.outside) go(box.folder);
+  else if (box.open && !box.expanded) fold(box.folder, true);
 }
 
+$('unfold').onclick = unfoldAll;
+$('fold').onclick = foldAll;
 const canvas = $('canvas');
 canvas.addEventListener('click', click);
 canvas.addEventListener('dblclick', open);

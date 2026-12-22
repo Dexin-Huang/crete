@@ -384,3 +384,51 @@ test('TypeScript Node platform names resolve in bounds, inline imports and node-
   assert.deepEqual(result.pins.filter(p => p.unresolved), []);
   assert.deepEqual(result.problems, []);
 });
+
+test('a JavaScript function is a pin with its call and the comment above it; one no door exports is inner', t => {
+  const files = {
+    'packages/a/package.json': '{"name":"a","exports":{".":"./index.mjs","./extra":"./extra.mjs"}}',
+    'packages/a/index.mjs': 'export { open } from "./core.mjs";\n',
+    'packages/a/extra.mjs': 'export const extra = value => value;\n',
+    'packages/a/core.mjs': `// The file's own header.
+
+// Opens the ledger. A second sentence.
+export function open(dir, { wait = 1 } = {}) {}
+/**
+ * Closes it
+ * for good
+ * @param {AbortSignal} signal
+ * @returns {Promise<string>}
+ */
+export function close(signal) {}
+// Builds a pair.
+function pair() { return { left(x) {} }; }
+export const { left } = pair();
+`,
+  };
+  const read = (more = {}) => fixture(t, { ...files, ...more }, table => { table.pieces.b.imports.runtime = [{ piece: 'a', paths: ['packages/a/core.mjs'] }]; })
+    .result.pins.filter(pin => pin.from === 'a').map(({ file, from, takes, gives, ...pin }) => pin).sort((x, y) => x.fn < y.fn ? -1 : 1);
+  assert.deepEqual(read(), [
+    { fn: 'close', signature: '(signal) → Promise<string>', says: 'Closes it for good', inner: true },
+    { fn: 'extra', signature: '(value)' },
+    { fn: 'left', signature: '(x)', inner: true },
+    { fn: 'open', signature: '(dir, { wait = 1 } = {})', says: 'Opens the ledger.' },
+  ]);
+  // A file another piece imports is a door too.
+  assert.equal(read({ 'packages/b/index.ts': 'import { close } from "../a/core.mjs"; close();' }).some(pin => pin.inner), false);
+});
+
+test('a Rust pin states its call and the doc lines above it', () => {
+  const { pins } = readRust({ 'Cargo.toml': manifest('app'), 'src/lib.rs': `/// Lands an order.
+/// Second line.
+#[must_use]
+pub fn land(
+    order: &str,
+    dry: bool,
+) -> bool { true }
+pub fn plain() {}` });
+  assert.deepEqual(pins.map(({ fn, signature, says }) => ({ fn, signature, says })), [
+    { fn: 'land', signature: '(order: &str, dry: bool) → bool', says: 'Lands an order.' },
+    { fn: 'plain', signature: '()', says: undefined },
+  ]);
+});

@@ -1,5 +1,7 @@
 // The way back: proposeRevert and the rollback drill.
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { rollbackDrill, TESTS_CHECK } from "../src/index.mjs";
 import { commit, expectExit, git, land, open, proposal, readMain, rulebook, runGate, setup } from "./lib/harness.mjs";
@@ -44,6 +46,24 @@ test("proposeRevert: a new commit on top of main undoing one landed proposal, al
 	// The revert landed: asking again is refused, naming it.
 	assert.throws(() => gate.proposeRevert("proposal-1"), { code: "revert", message: /already landed \(proposal-revert-1-1\)/ });
 	assert.throws(() => gate.proposeRevert("proposal-9"), { code: "not_landed" });
+});
+
+test("gate revert builds its commit unsigned, whatever the operator's and the repository's Git configuration ask for", async (t) => {
+	const state = setup(t, "revertunsigned");
+	const gate = await open(t, state);
+	const first = commit(state, state.base, { "a.txt": "a\n" });
+	assert.equal((await land(gate, proposal(state, { n: 1, candidate: first }))).state, "landed");
+	gate.close();
+	// Signing on, with a signing program that always fails.
+	const hostile = join(state.root, "hostile.gitconfig");
+	writeFileSync(hostile, '[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[gpg]\n\tformat = ssh\n[gpg "ssh"]\n\tprogram = /usr/bin/false\n[user]\n\tsigningkey = /nonexistent\n[init]\n\tdefaultBranch = unusual\n');
+	// The gate ignores the global configuration; the governed repository's own it reads, so it includes the same.
+	git(state.repo, ["config", "--local", "include.path", hostile]);
+	const result = await runGate(state, "revert", undefined, { env: { GIT_CONFIG_GLOBAL: hostile }, args: ["--proposal", "proposal-1"] });
+	expectExit(result, 0);
+	const [revert, reply] = result.lines;
+	assert.equal(reply.state, "landed", JSON.stringify(reply));
+	assert.equal(readMain(state), revert.candidate);
 });
 
 test("a revert and a plain deletion cannot reduce test definitions without delete permission", async (t) => {

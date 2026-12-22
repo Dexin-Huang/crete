@@ -11,7 +11,9 @@ const parentOf = folder => folder.includes('/') ? folder.slice(0, folder.lastInd
 // boxes. Edge endpoints are folders or `input:NAME` / `output:NAME` (folders cannot contain a colon).
 // With `neighbours`, a focused view also shows every outside piece connected to the focus subtree, rolled up to the
 // folder beside the focus where their paths split (or to the piece's own folder when it contains the focus).
-export function view(table, inventory, { level = 1, focus, depth = 1, neighbours = false } = {}) {
+// `expand` names folders unfolded in place: the folders one step below such a folder are boxes too (`parent` names
+// it), and the folder itself stays as the box of the pieces that own it.
+export function view(table, inventory, { level = 1, focus, depth = 1, neighbours = false, expand = [] } = {}) {
   if (!Number.isSafeInteger(level) || level < 1) throw new Error('level must be a positive integer');
   if (!Number.isSafeInteger(depth) || depth < 0) throw new Error('depth must be a nonnegative integer');
   const folders = pieceFolders(table);
@@ -24,7 +26,14 @@ export function view(table, inventory, { level = 1, focus, depth = 1, neighbours
   if (focus !== undefined && !tree.has(focus)) throw new Error(`unknown folder in the piece tree: ${focus}`);
   const limit = focus === undefined ? level : segments(focus).length + depth;
   const inside = folder => focus === undefined || focus === '.' || folder === focus || folder.startsWith(focus + '/');
-  const ancestor = folder => folder === '.' || limit === 0 ? '.' : segments(folder).slice(0, limit).join('/');
+  const unfolded = new Set(expand);
+  const ancestor = folder => {
+    if (folder === '.' || limit === 0) return '.';
+    const own = segments(folder);
+    let n = Math.min(limit, own.length);
+    while (n < own.length && unfolded.has(own.slice(0, n).join('/'))) n++;
+    return own.slice(0, n).join('/');
+  };
   const beside = folder => {
     const own = segments(folder), at = segments(focus);
     let common = 0;
@@ -38,7 +47,7 @@ export function view(table, inventory, { level = 1, focus, depth = 1, neighbours
   }
   const within = name => inside(folders.get(name));
   const pieces = Object.entries(table.pieces).filter(([name]) => place.has(name));
-  const visible = [...tree].filter(folder => inside(folder) && segments(folder).length <= limit && (folder !== '.' || focus === '.' || [...folders.values()].includes('.'))).sort();
+  const visible = [...tree].filter(folder => inside(folder) && ancestor(folder) === folder && (folder !== '.' || focus === '.' || [...folders.values()].includes('.'))).sort();
   const inputs = table.inputs.filter(artifact => pieces.some(([name, row]) => within(name) && row.consumes.includes(artifact)));
   const outputs = table.deliverables.filter(artifact => pieces.some(([name, row]) => within(name) && row.produces.includes(artifact)));
   const edges = new Map();
@@ -70,7 +79,10 @@ export function view(table, inventory, { level = 1, focus, depth = 1, neighbours
   const outside = [...new Set(pieces.filter(([name]) => !within(name)).map(([name]) => place.get(name)))].filter(folder => ends.has(folder)).sort();
   const opens = folder => [...tree].some(other => other !== folder && parentOf(other) === folder);
   return {
-    boxes: [...visible.map(folder => ({ folder, outside: false, open: opens(folder) })), ...outside.map(folder => ({ folder, outside: true, open: opens(folder) }))],
+    boxes: [
+      ...visible.map(folder => ({ folder, outside: false, open: opens(folder), ...(unfolded.has(folder) && opens(folder) && { expanded: true }), ...(segments(folder).length > limit && { parent: parentOf(folder) }) })),
+      ...outside.map(folder => ({ folder, outside: true, open: opens(folder) })),
+    ],
     place, inputs, outputs,
     edges: [...edges.values()].map(item => ({ ...item, labels: [...item.labels] })),
   };

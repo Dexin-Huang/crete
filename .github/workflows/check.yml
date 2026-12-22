@@ -1,0 +1,26 @@
+# Everything pushed is tested on a clean machine: the kit's own tests, its self-test, and its table against its code.
+name: check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: git config --global user.name check && git config --global user.email check@example.invalid
+      # One test holds the Rust reader to the compiler's own rustdoc JSON, which only nightly writes.
+      - run: rustup toolchain install nightly --profile minimal && rustup default nightly
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: node structure/cli.mjs selftest
+      - run: node structure/cli.mjs check .

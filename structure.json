@@ -465,7 +465,7 @@
           "test": [
             "git",
             "node",
-            "pgrep"
+            "ps"
           ]
         }
       },
@@ -544,7 +544,7 @@
           "test": [
             "git",
             "node",
-            "pgrep"
+            "ps"
           ]
         }
       },
@@ -573,7 +573,9 @@
           "gate",
           "structure"
         ],
-        "test": []
+        "test": [
+          "gate"
+        ]
       },
       "launches": [
         "gate",

@@ -2,7 +2,15 @@
 
 Crete governs agent work with one checked graph (`structure.json`), fixed checks (`.crete/rulebook.json`), owner-only rule changes, and a gate that lands commits on `main`. Read [the method](docs/METHOD.md), [the threat model](docs/THREAT-MODEL.md), and [the agent skill](skills/crete/SKILL.md).
 
-The kit contains `@crete/structure`, `@crete/protocol`, `@crete/gate`, and `@crete/workspace`. The [workspace CLI reference](packages/workspace/README.md) lists every subcommand and flag. Install from a pinned clone; no registry publication is required. Node >=22.19, npm, Git, and a POSIX shell are required. Rust checks require an installed Cargo toolchain. With `env -i` or a different `HOME`, set `RUSTUP_HOME` and `CARGO_HOME` to the real toolchain homes before running checks, or put the installed toolchain's direct `bin` directory on `PATH`. The gate forwards those two variables when set. Host checks run trusted commands; this CLI does not confine agents in containers.
+The kit contains `@crete/structure`, `@crete/protocol`, `@crete/gate`, and `@crete/workspace`. The [workspace CLI reference](packages/workspace/README.md) lists every subcommand and flag. Install from a pinned clone; no registry publication is required. Node >=22.19, npm, Git, and a POSIX shell are required. Rust checks require an installed Cargo toolchain. The kit's own `npm test` needs Rust nightly as the default toolchain: one test holds the Rust reader to the compiler's rustdoc JSON. With `env -i` or a different `HOME`, set `RUSTUP_HOME` and `CARGO_HOME` to the real toolchain homes before running checks, or put the installed toolchain's direct `bin` directory on `PATH`. The gate forwards those two variables when set. Host checks run trusted commands; this CLI does not confine agents in containers.
+
+## See your code as a chip
+
+```sh
+node "$CRETE/structure/view/server.mjs" "$PROJECT"    # then open http://127.0.0.1:4180/
+```
+
+The map is read from the table and the code, never drawn by hand, and follows `main` live. Each box is a folder: data comes in, the box transforms it, data goes out. Click a box for its API, every function other code can call and what its author says it does. Double-click a folder to see inside it. Green passed its checks, red failed one, grey is not measured yet. It needs a `structure.json`, which the next section drafts for you, and network access for the drawing libraries. Agents read the same map over MCP (`node "$CRETE/structure/view/mcp.mjs" "$PROJECT"`); see [the view](structure/view/README.md).
 
 ## Adopt Crete in a repository
 
@@ -106,7 +114,7 @@ For agents and CI on every platform, the owner uses `crete-workspace owner init 
 export CRETE_OWNER_KEY_COMMAND='cat "$CRETE_HOME/gate/owner.key"'
 ```
 
-For a person on macOS, `owner init` without options defaults to Keychain when no key command is configured. A configured key command registers its existing key instead. Initializing again refuses; use the existing key. Job agents never hold the key or its command. They ask the owner to run any step that needs it. The following owner act runs the first rulebook on the setup candidate before landing:
+For a person on macOS, `owner init` without options defaults to Keychain when no key command is configured. A configured key command registers its existing key instead. Initializing again refuses; use the existing key. Job agents never read, print, store, or set the key or its command. When a change needs the owner, the agent runs `land <branch> --owner`, which asks the owner to approve through the source the owner configured; with none available it refuses, and the agent asks the owner. The following owner act runs the first rulebook on the setup candidate before landing:
 
 <!-- kit:owner-land -->
 ```sh
@@ -131,7 +139,6 @@ fn gives_answer() { assert_eq!(answer(), 42); }
 RS
 git add -- packages/core/src/index.mjs rust/core/src/lib.rs
 git commit -m "Compute the answer"
-git pull --no-rebase origin main
 structure check .
 cd "$PROJECT"
 crete-workspace land first-change
@@ -205,7 +212,7 @@ crete-workspace drop parked
 git show --stat kept/parked
 ```
 
-Every command must exit zero. `structure check` prints findings and exits nonzero for a graph violation. "Tracked files outside dependency coverage" means no enabled language reader checks those files' imports or launches; `structure inventory .` lists their paths. `land` prints each check station's name, result and count, the landed commit, and an audit command. Refusal summaries also use station names. `drop` prints the kept tag and its commit, or confirms the commit is already on main. A check without a recognized count says `count not reported`. For a failed check, read its output, fix the finding, commit, and retry. Protected-file refusals also report cheap structure findings. Job agents ask the owner to run `crete-workspace land <branch> --owner`; they never hold the key. For test-deletion or weakening-marker refusals, restore the test or ask the owner to allow the intended operation in `tests.allow` through a rule change. A stale workspace must pull main first. Dirty workspaces must be committed before land or drop. Rulebook edits require a higher version.
+Every command must exit zero. `structure check` prints findings and exits nonzero for a graph violation. "Tracked files outside dependency coverage" means no enabled language reader checks those files' imports or launches; `structure inventory .` lists their paths. `land` prints each check station's name, result and count, the landed commit, and an audit command. When main moved on and the two sides changed different parts, `land` merges main into the branch before the gate checks it; when both changed one part, it refuses, names the part, and leaves `git pull --no-rebase origin main` and the settling to you. Refusal summaries also use station names. `drop` prints the kept tag and its commit, or confirms the commit is already on main. A check without a recognized count says `count not reported`. For a failed check, read its output, fix the finding, commit, and retry. Protected-file refusals also report cheap structure findings. Job agents ask the owner to run `crete-workspace land <branch> --owner`; they never hold the key. For test-deletion or weakening-marker refusals, restore the test or ask the owner to allow the intended operation in `tests.allow` through a rule change. Dirty workspaces must be committed before land or drop. Rulebook edits require a higher version.
 
 ## Verify the kit
 

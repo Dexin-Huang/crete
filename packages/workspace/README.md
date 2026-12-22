@@ -3,12 +3,16 @@
 Run `crete-workspace add`, `land`, and `drop` from the governed repository's main checkout. `owner init` writes owner state under `CRETE_HOME` and does not depend on the current directory. Install the kit with `npm ci --no-audit --no-fund` at its pinned clone first.
 
 - `add <branch>` creates a clone on a new branch at main and prints its path.
-- `land <branch>` runs main's rulebook through the gate, fast-forwards main and removes the clone. It prints each check result and count, the commit, and an audit command, and saves executed guards for the map. Refusal summaries use station names, with derived ids only to distinguish duplicate names.
+- `land <branch>` runs main's rulebook through the gate, fast-forwards main and removes the clone. It prints each check result and count, the commit, and an audit command, and saves executed guards for the map. Refusal summaries use station names, with derived ids only to distinguish duplicate names. What the gate ran on is exactly what lands: the branch must contain main and the workspace hold nothing uncommitted, before the gate and after it. When main has moved on, `land` brings it into the branch itself if the repository has a table (`structure.json`) and the two sides changed different pieces since they parted: a merge commit in the workspace, which the gate then checks, running the checks of what the branch touched. When both sides changed one piece (or the table, or the rulebook), or there is no table, `land` refuses and names them: in the workspace, `git pull --no-rebase origin main` brings main in to be settled by hand. Landings take turns: while another holds the gate, `land` waits (ten minutes at most), and when main moved during its own checks it starts again on the new main.
 - `land <branch> --owner` authorizes protected changes. If main has no rulebook, the candidate's first rulebook supplies the checks. Otherwise main's rules apply, and a rulebook edit must raise its version.
 - `land <branch> -- <command> [args...]` runs the given command in a workspace without a rulebook, then fast-forwards main and removes the clone if the command exits zero. A governed repository refuses this form.
 - `drop <branch>` preserves an unlanded tip as `kept/<branch>`, removes the clone, and prints the tag and its commit. If the tip is already on main, it confirms removal and prints that commit without creating a tag. Commit any files you want to preserve first.
 - `owner init --key-file <path>` creates an exclusive mode-0600 key file on every platform, registers its hash, and prints the exact export line without the key. Relative key-file paths resolve from the current directory. Use this for agents and CI, keeping credentials in the owner or trusted CI session.
 - `owner init` initializes the owner credential once. It refuses an existing hash.
+
+In a governed repository, `add` and `land` keep a git hook (`reference-transaction`) in the checkout that refuses any
+other move of `main`: a direct commit, a reset, a branch update. A pull of what `origin/main` already holds is allowed.
+It stops accidents, not a hostile process of the same user; a hook the project already has there is left alone and named.
 
 `CRETE_HOME` selects state storage, defaulting to `~/.crete-next`. `CRETE_WORKSPACES` can override the workspace parent. The owner hash is `CRETE_HOME/gate/operator.sha256`; `CRETE_OPERATOR_HASH` overrides that path for existing integrations.
 

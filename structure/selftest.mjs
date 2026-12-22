@@ -143,6 +143,8 @@ export function selftest() {
     run('guard validation', 'check cannot guard a check', ({ table }) => { table.pieces.guard.guards = ['guard']; }, [/cannot guard check-kind piece/]);
     run('guard validation', 'missing command', ({ table }) => { delete table.pieces.guard.command; }, [/guard.command: expected/]);
     run('guard liveness', 'no guards', ({ table }) => { table.pieces.guard.guards = []; }, [/dead station guard/]);
+    run('schema', 'runtime piece declares its own check', ({ table }) => { table.pieces.b.check = { command: 'node --test', safe: true }; });
+    run('schema', 'check piece cannot declare its own check', ({ table }) => { table.pieces.guard.check = { command: 'node --test' }; }, [/guard.check: only runtime blocks/]);
     run('exceptions', 'exact exception exercised', ({ table, put }) => { put('pieces/a/index.mjs', 'import(name)'); table.exceptions = [computed]; });
     run('exceptions', 'stale exception', ({ table }) => { table.exceptions = [computed]; }, [/stale or invalid exception/]);
     run('exceptions', 'near match cannot excuse an edge', ({ table, put }) => {
