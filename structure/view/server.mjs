@@ -4,10 +4,11 @@
 // own code, so this server runs none unless started with --run-checks, and then only checks the table marks `safe`.
 // Box colours come from those results; each is kept with its time and commit in the repository's git directory
 // (crete/checks.json), so it survives restarts and is never part of the tracked tree.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, renameSync, statSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { scan } from '../scan.mjs';
 import { checkOf, validateTable } from '../schema.mjs';
@@ -28,7 +29,7 @@ const git = (...args) => gitIn(root, ...args);
 const store = storeOf(root);
 const results = {};
 const running = new Set(), queue = [], listeners = new Set();
-let table, inventory, history, head, tableStamp, storeStamp, stale = new Set(), work = {}, workStamp;
+let table, inventory, history, head, tableStamp, storeStamp, stale = new Set(), work = {}, workStamp, outdated = [], reading, again;
 // Checks run as the gate runs them: nothing of the terminal this server was started from reaches them.
 const checkEnv = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'LANG', 'RUSTUP_HOME', 'CARGO_HOME'].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
 
@@ -62,6 +63,18 @@ function watchWork() {
   notify();
 }
 
+// Which descriptions to reread takes reading old commits, so another process does it and the page never waits.
+function readDescriptions() {
+  if (reading) { again = true; return; }
+  reading = true;
+  execFile(process.execPath, [fileURLToPath(new URL('../cli.mjs', import.meta.url)), 'descriptions', '--json', root], { maxBuffer: 1 << 28 }, (error, stdout) => {
+    reading = false;
+    if (error) console.error(`descriptions: ${error.message}`);
+    else { outdated = JSON.parse(stdout); notify(); }
+    if (again) { again = false; readDescriptions(); }
+  });
+}
+
 function refresh() {
   const nowHead = git('rev-parse', 'HEAD');
   let next, problems;
@@ -77,6 +90,7 @@ function refresh() {
   [table, inventory, history, head, tableStamp] = [next, scan(root, next), historyOf(root), nowHead, nowStamp];
   for (const [name, row] of Object.entries(table.pieces)) if (checkOf(row)) results[name] ? judge(name) : enqueue(name);
   workStamp = undefined;
+  readDescriptions();
   watchWork();
   notify();
   runNext();
@@ -144,7 +158,7 @@ const server = createServer((request, response) => {
       const name = url.searchParams.get('proposal'), proposal = name && readProposals(root).find(item => item.name === name);
       if (name && !proposal?.proposal) throw new Error(`no readable proposal ${name}`);
       const shown = proposal ? { proposal: { name, ...proposals().find(item => item.name === name) }, ...proposedPage(root, table, inventory, proposal.proposal, folder, state) } : page(table, inventory, folder, state);
-      const body = { repo: basename(root), head, runsChecks, proposals: proposals().map(({ name, status }) => ({ name, status })), ...shown };
+      const body = { repo: basename(root), head, runsChecks, outdated, proposals: proposals().map(({ name, status }) => ({ name, status })), ...shown };
       response.writeHead(200, { 'content-type': 'application/json' });
       return response.end(JSON.stringify(body));
     } catch (error) {

@@ -19,8 +19,9 @@ const KIND = {
   module: 'folder', logic: 'pure logic', programs: 'runs programs', model: 'calls an AI model', screen: 'draws a screen',
   service: 'serves the network', storage: 'database / storage', check: 'check', part: 'part', outside: 'outside this folder',
 };
-const FIT = { fitToViewport: true, viewportZoomFactor: 0.88, maxZoom: 1, animate: false };
-const FONT = 5, SIZE = 20, SMALL = 18, CHAR = 0.56, BOX = 250, ROW = 36, SHOWN = 8;
+// Below this scale a page's words cannot be read as it opens: it is drawn without the names on its arrows.
+const CROWDED = 0.6;
+const FONT = 5, SIZE = 20, SMALL = 18, CHAR = 0.56, BOX = 250, ROW = 36, SHOWN = 8, PORT = 26;
 const codeLabel = label => ['import', 'launch', 'database'].includes(label);
 const unique = list => [...new Set(list)];
 const param = name => new URLSearchParams(location.search).get(name);
@@ -52,22 +53,26 @@ function title(box) {
 }
 const groupTitle = box => `${box.folder === '.' ? data.repo : leaf(box.folder)}   (double-click here to fold)`;
 
-function wrap(text, size, room) {
+function wrap(text, size, room, most = 3) {
   const lines = [];
   for (const word of text.split(' ')) {
     const last = lines.at(-1);
     if (last !== undefined && textWidth(last + ' ' + word, size) <= room) lines[lines.length - 1] = last + ' ' + word;
     else lines.push(word);
   }
-  return lines.length > 3 ? [...lines.slice(0, 2), lines[2] + '…'] : lines;
+  return lines.length > most ? [...lines.slice(0, most - 1), lines[most - 1] + '…'] : lines;
 }
 
-// What a box says: its name, then what it does. A folder of several parts is a frame listing them instead, and a
-// check, drawn as a diamond with little room, says its name only (what it does is in the panel).
+// A folder of several parts lists them, unless the table says what the folder is: then the box says that.
+const listed = box => box.kind === 'module' && !box.does;
+
+// What a box says: its name, then what it does. A check, drawn as a diamond with little room, says its name only (what
+// it does is in the panel).
 function words(box) {
   const mark = box.proposed ? ['(proposed)'] : box.removed ? ['(to be removed)'] : [];
   if (box.kind === 'check') return [...wrap(title(box), SMALL, BOX * 0.55), ...mark].join('\n');
-  if (box.outside || box.kind === 'module') return [title(box), ...mark].join('\n');
+  if (box.outside || listed(box)) return [title(box), ...mark].join('\n');
+  if (box.kind === 'module') return [`${title(box)}  (${box.blocks.length} parts)`, ...wrap(box.does, SMALL, BOX * 1.4 - 30, 5), ...mark].join('\n');
   const kept = [box.database && plural(box.database.length, 'table'), box.stores && plural(box.stores.length, 'store')].filter(Boolean).join(', ');
   if (kept) return [title(box), ...wrap(box.does ?? '', SMALL, BOX - 30), `keeps ${kept}`, ...mark].join('\n');
   return [title(box), ...wrap(box.does ?? '(what it does: not written yet)', SMALL, BOX - 30), ...mark].join('\n');
@@ -79,9 +84,18 @@ const shapeOf = box => box.outside || box.kind === 'module' ? 'rectangle' : box.
 const ROOM = { rectangle: [1, 1], ellipse: [1.3, 1.7], diamond: [1.15, 2] };
 
 function size(box) {
-  if (box.kind === 'module') return { width: BOX, height: 48 + (Math.min(box.blocks.length, SHOWN) + (box.blocks.length > SHOWN ? 1 : 0)) * ROW };
+  if (listed(box)) return { width: BOX, height: 48 + (Math.min(box.blocks.length, SHOWN) + (box.blocks.length > SHOWN ? 1 : 0)) * ROW };
   const [wide, tall] = ROOM[shapeOf(box)];
-  return { width: BOX * wide, height: Math.max(56, 22 + words(box).split('\n').length * SMALL * 1.35) * tall };
+  return { width: BOX * (box.kind === 'module' ? 1.4 : wide), height: Math.max(56, 22 + words(box).split('\n').length * SMALL * 1.35) * tall };
+}
+
+// Outside inputs, and deliverables, that touch exactly the same boxes share one node and its wires.
+function ports() {
+  return ['in', 'out'].flatMap(side => {
+    const touching = new Map();
+    for (const box of data.boxes) for (const name of side === 'in' ? box.ins : box.outs) touching.set(name, [...touching.get(name) ?? [], box.folder]);
+    return [...Map.groupBy(touching.keys(), name => touching.get(name).join('\n'))].map(([, names]) => ({ id: `${side}:${names.join(',')}`, side, names, boxes: touching.get(names[0]) }));
+  });
 }
 
 // A folder unfolded in place is a frame (`group`) around the boxes one step below it; the pieces that own the folder
@@ -96,14 +110,7 @@ function nodes() {
   }
   const ids = new Set(out.map(node => node.id));
   for (const node of out) if (!ids.has(node.parent)) node.parent = undefined;
-  for (const box of data.boxes) {
-    for (const [side, names] of [['in', box.ins], ['out', box.outs]]) {
-      for (const name of names) {
-        const id = side + ':' + name;
-        if (!out.some(node => node.id === id)) out.push({ id, side, name, width: textWidth(name, SMALL) + 28, height: 34 });
-      }
-    }
-  }
+  for (const { id, side, names } of ports()) out.push({ id, side, names, width: Math.max(...names.map(name => textWidth(name, SMALL))) + 28, height: 8 + names.length * PORT });
   return out;
 }
 
@@ -111,10 +118,8 @@ function nodes() {
 // carrying named data. Code use without named data is listed in the panel, not drawn.
 function wires() {
   const out = [];
-  for (const box of data.boxes) {
-    for (const name of box.ins) out.push({ from: 'in:' + name, to: box.folder, names: [name], port: true, proposed: box.proposed });
-    for (const name of box.outs) out.push({ from: box.folder, to: 'out:' + name, names: [name], port: true, proposed: box.proposed });
-  }
+  const proposed = new Set(data.boxes.filter(box => box.proposed).map(box => box.folder));
+  for (const { id, side, names, boxes } of ports()) for (const folder of boxes) out.push({ ...(side === 'in' ? { from: id, to: folder } : { from: folder, to: id }), names, port: true, proposed: proposed.has(folder) });
   for (const { from, to, labels, confirmed, proposed = [] } of data.arrows) {
     const names = labels.filter(label => !codeLabel(label));
     if (names.length) out.push({ from, to, names, confirmed: names.every(name => confirmed.includes(name)), proposed: names.some(name => proposed.includes(name)) });
@@ -122,8 +127,21 @@ function wires() {
   return out;
 }
 
+// The same wires with no names, a wire each way between two boxes as one with two heads: what a crowded page shows until
+// something on it is clicked.
+function calm(edges) {
+  const out = [];
+  for (const edge of edges) {
+    const back = !edge.port && out.find(other => !other.port && other.from === edge.to && other.to === edge.from);
+    if (back) Object.assign(back, { both: true, names: unique([...back.names, ...edge.names]), confirmed: back.confirmed && edge.confirmed, proposed: back.proposed || edge.proposed });
+    else out.push({ ...edge });
+  }
+  return out;
+}
+
 async function layOut() {
-  const list = nodes(), edges = wires();
+  const list = nodes();
+  let edges = wires();
   const key = JSON.stringify([data.folder, list.map(node => [node.id, node.parent, node.width, node.height]), edges.map(edge => [edge.from, edge.to, edge.names])]);
   if (key === layoutKey) {
     const fresh = new Map(data.boxes.map(box => [box.folder, box]));
@@ -139,24 +157,29 @@ async function layOut() {
   };
   // Wires that cross a frame are routed in straight runs with corners: ELK's curves do not hold across frames.
   const framed = list.some(node => node.group);
-  const arrange = direction => elk.layout({
+  const arrange = (direction, named = true) => elk.layout({
     id: 'page',
     layoutOptions: {
       'elk.algorithm': 'layered', 'elk.direction': direction, 'elk.edgeRouting': framed ? 'ORTHOGONAL' : 'SPLINES', 'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '46', 'elk.spacing.nodeNode': '40', 'elk.spacing.edgeEdge': '14',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '46', 'elk.spacing.nodeNode': named ? '40' : '24', 'elk.spacing.edgeEdge': named ? '14' : '8',
+      ...(!named && { 'elk.layered.spacing.edgeEdgeBetweenLayers': '6', 'elk.layered.spacing.edgeNodeBetweenLayers': '10', 'elk.spacing.edgeNode': '10' }),
       'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX', 'elk.edgeLabels.inline': 'true',
     },
     children: list.filter(node => !node.parent).map(child),
     edges: edges.map((edge, i) => ({
       id: 'e' + i, sources: [edge.from], targets: [edge.to],
-      labels: edge.port ? [] : [{ text: short(edge.names), width: textWidth(short(edge.names), 13) + 8, height: 18 }],
+      labels: edge.port || !named ? [] : [{ text: short(edge.names), width: textWidth(short(edge.names), 13) + 8, height: 18 }],
     })),
   });
   // Left to right is the reading order, unless a long chain of boxes would shrink it well below what top to bottom shows.
   const canvas = $('canvas').getBoundingClientRect();
   const scale = drawing => Math.min(canvas.width / drawing.width, canvas.height / drawing.height, 1);
-  const across = await arrange('RIGHT');
-  const tall = scale(across) < 0.6 ? await arrange('DOWN') : across;
+  let across = await arrange('RIGHT'), tall = scale(across) < CROWDED ? await arrange('DOWN') : across;
+  const crowded = Math.max(scale(across), scale(tall)) < CROWDED;
+  if (crowded) {
+    edges = calm(edges);
+    [across, tall] = [await arrange('RIGHT', false), await arrange('DOWN', false)];
+  }
   const down = scale(tall) > scale(across) * 1.25, graph = down ? tall : across;
   // ELK places a box relative to the frame around it, and a wire relative to the frame it names as its container.
   const at = new Map(), origin = new Map([['page', { x: 0, y: 0 }]]);
@@ -171,7 +194,7 @@ async function layOut() {
   walk(graph.children, 0, 0, 0);
   const drawn = new Map(graph.edges.map(edge => [edge.id, edge]));
   placed = {
-    nodes: at, framed, down,
+    nodes: at, framed, down, crowded,
     edges: edges.flatMap((edge, i) => {
       const line = drawn.get('e' + i);
       if (!line?.sections?.length) return [];
@@ -211,8 +234,9 @@ function elements() {
       continue;
     }
     if (node.side) {
-      const colour = traced === node.name ? TRACE : node.side === 'in' ? '#1971c2' : '#2f9e44';
-      out.push({ type: 'rectangle', x: node.x, y: node.y, width: node.width, height: node.height, strokeColor: colour, roundness: { type: 3 }, opacity, label: label(node.name, SMALL, colour) });
+      const plain = node.side === 'in' ? '#1971c2' : '#2f9e44', colour = name => traced === name ? TRACE : plain;
+      out.push({ type: 'rectangle', x: node.x, y: node.y, width: node.width, height: node.height, strokeColor: node.names.length === 1 ? colour(node.names[0]) : plain, roundness: { type: 3 }, opacity });
+      node.names.forEach((name, i) => out.push({ type: 'text', x: node.x + 14, y: node.y + 6 + i * PORT, text: name, fontSize: SMALL, fontFamily: FONT, strokeColor: colour(name), opacity }));
       continue;
     }
     const { box } = node;
@@ -226,7 +250,7 @@ function elements() {
       backgroundColor: FILL[box.status], fillStyle: 'solid', strokeColor: stroke, strokeWidth: picked === box.folder || box.proposed || box.removed ? 3 : 1.5,
       strokeStyle: box.outside || box.proposed || box.removed || box.status === 'unwatched' ? 'dashed' : 'solid',
     };
-    if (box.kind !== 'module') {
+    if (!listed(box)) {
       out.push({ ...frame, label: { ...label(words(box), SMALL, box.proposed ? PLAN : box.removed ? GONE : box.outside ? GREY : INK), textAlign: 'center', verticalAlign: 'middle' } });
       continue;
     }
@@ -245,10 +269,15 @@ function elements() {
     const arrow = {
       type: 'arrow', x: first.x, y: first.y, points: edge.points.map(point => [point.x - first.x, point.y - first.y]),
       strokeColor: on ? TRACE : edge.proposed ? PLAN : INK, strokeWidth: on || edge.proposed ? 3 : 1.5, strokeStyle: edge.port || edge.confirmed ? 'solid' : 'dashed',
-      opacity: focused() && !on ? 20 : 100, roundness: placed.framed ? null : { type: 2 }, endArrowhead: 'arrow', startArrowhead: null,
+      opacity: focused() && !on ? 20 : 100, roundness: placed.framed ? null : { type: 2 }, endArrowhead: 'arrow', startArrowhead: edge.both ? 'arrow' : null,
     };
     const name = edge.label && { type: 'text', x: edge.label.x + 4, y: edge.label.y, text: edge.label.text, fontSize: 13, fontFamily: FONT, strokeColor: on ? TRACE : edge.proposed ? PLAN : '#495057', opacity: focused() && !on ? 25 : 100 };
     (on ? front : out).push(arrow, ...(name ? [name] : []));
+    // On a crowded page a wire says what it carries only while it is followed.
+    if (on && placed.crowded && !edge.port) {
+      const [a, b] = [edge.points[Math.floor((edge.points.length - 1) / 2)], edge.points[Math.ceil((edge.points.length - 1) / 2)]];
+      front.push({ type: 'text', x: (a.x + b.x) / 2 + 6, y: (a.y + b.y) / 2 - 10, text: short(edge.names), fontSize: SMALL, fontFamily: FONT, strokeColor: TRACE });
+    }
   }
   // Fixed seeds keep the hand-drawn strokes still when only colours change.
   return convertToExcalidrawElements([...out, ...front]).map((element, i) => ({ ...element, seed: i + 1, versionNonce: i + 1 }));
@@ -442,6 +471,19 @@ function plan() {
   append(detail, 'p', 'Teal: what the proposal adds (dashed until the code links it). Red dashed: what it removes.');
 }
 
+// A sentence whose part has changed since it was written: what changed, so a reader can judge it.
+const changes = ({ added, gone, links }) => [added.length && plural(added.length, 'function') + ' added', gone.length && plural(gone.length, 'function') + ' gone', ...links].filter(Boolean).join(', ');
+function reread(part) {
+  const item = data.outdated.find(item => item.part === part);
+  if (item) append(detail, 'p', `⚠ This sentence may be out of date. It was last read against the code ${ago(item.at)}; since then: ${changes(item)}.`);
+}
+function rereadList() {
+  if (!data.outdated.length) return;
+  const more = append(detail, 'details');
+  append(more, 'summary', `⚠ ${plural(data.outdated.length, 'description')} may be out of date`);
+  for (const item of data.outdated) append(more, 'p', `${item.part}: ${changes(item)}`);
+}
+
 function proposalsList() {
   if (!data.proposals.length) return;
   append(detail, 'h3', 'Proposals');
@@ -470,7 +512,7 @@ function key() {
       [pill('#1971c2'), 'data coming in from outside'], [pill('#2f9e44'), 'data delivered to the outside'],
     ]],
     ['Arrows: where data goes', [
-      [line(INK), 'the code confirms it'], [line(INK, '4 3'), 'declared in the table only'], [line(PLAN, '4 3', 2.5), 'a proposal adds it'], [line(TRACE, '', 2.5), 'the data or box you follow'],
+      [line(INK), 'the code confirms it'], [line(INK, '4 3'), 'declared, not proven by the code'], [line(PLAN, '4 3', 2.5), 'a proposal adds it'], [line(TRACE, '', 2.5), 'the data or box you follow'],
     ]],
     ['Purple above a box: work under way', [
       ['⚒', 'someone is changing its files'], ['⏳', 'their change is at the gate'], ['✗', 'the gate refused it'], ['↻', 'main moved: land again'],
@@ -511,7 +553,10 @@ function inspect() {
   if (!box) {
     append(detail, 'small', placed.down ? 'read top to bottom' : 'read left to right');
     append(detail, 'h2', data.folder === '.' ? data.repo : data.folder.split('/').at(-1));
+    if (data.about) append(detail, 'p', data.about).className = 'about';
+    rereadList();
     append(detail, 'p', 'Each box is a chip: a folder of the code. Data comes in (blue), flows along the arrows, and goes out (green). Click a chip, or a part listed in one, to see its API: what other code can call on it. Click an input, output or arrow label to follow that data and see its fields. Click empty space to clear.');
+    if (placed.crowded) append(detail, 'p', 'This page is crowded, so its arrows carry no names: click a box to see what goes in and out of it.');
     append(detail, 'p', 'Double-click a folder to unfold it here; double-click its frame to fold it again.');
     if (data.everyone.length) { append(detail, 'h3', 'Every box here reads'); buttons(data.everyone); }
     proposalsList();
@@ -523,6 +568,7 @@ function inspect() {
   append(detail, 'h2', title(box));
   if (box.does) append(detail, 'p', box.does);
   else if (!box.outside && box.kind !== 'module') append(detail, 'p', 'What it does is not written yet.');
+  if (!box.outside && box.piece) reread(box.piece);
   if (box.open && !box.self) {
     const section = append(detail, 'section');
     if (!box.outside && !box.expanded) append(section, 'button', 'Unfold here').onclick = () => fold(box.folder, true);
@@ -551,6 +597,7 @@ function inspect() {
       button.className = 'part';
       append(button, 'b', part.name);
       if (part.does) button.append(': ' + part.does);
+      if (data.outdated.some(item => item.part === part.name)) button.append(' ⚠ may be out of date');
       button.onclick = () => { sheet = part.name; paint(); };
     }
   }
@@ -585,10 +632,17 @@ async function load(fit) {
   trail();
   paint();
   if (!fit) return;
-  // Excalidraw names the elements itself, so the frame is found by where it was drawn.
-  const at = typeof fit === 'string' && placed.nodes.get(groupId(fit));
-  const frame = at && api.getSceneElements().find(element => element.type === 'rectangle' && element.x === at.x && element.y === at.y && element.width === at.width && element.height === at.height);
-  api.scrollToContent(frame || undefined, FIT);
+  look(typeof fit === 'string' ? placed.nodes.get(groupId(fit)) : undefined);
+}
+
+// Show one node, or the whole page, as large as it fits between the title and the zoom buttons. Excalidraw's own fit rounds down to a tenth.
+function look(node) {
+  const { width, height } = $('canvas').getBoundingClientRect(), top = 56, bottom = 56, edge = 24;
+  const boxes = node ? [node] : [...placed.nodes.values(), ...placed.edges.flatMap(wire => wire.points.map(point => ({ ...point, width: 0, height: 0 })))];
+  const left = Math.min(...boxes.map(box => box.x)), up = Math.min(...boxes.map(box => box.y));
+  const wide = Math.max(...boxes.map(box => box.x + box.width)) - left, tall = Math.max(...boxes.map(box => box.y + box.height)) - up;
+  const zoom = Math.max(0.1, Math.min(1, (width - 2 * edge) / wide, (height - top - bottom) / tall));
+  api.updateScene({ appState: { zoom: { value: zoom }, scrollX: width / 2 / zoom - left - wide / 2, scrollY: (top + (height - top - bottom) / 2) / zoom - up - tall / 2 } });
 }
 
 function address(folder, proposal, open = []) {
@@ -614,7 +668,7 @@ async function unfoldAll() {
     history.replaceState(null, '', address(folderParam(), param('proposal'), [...unfolded(), ...more]));
     await load(false);
   }
-  api.scrollToContent(undefined, FIT);
+  look();
 }
 
 function foldAll() {
@@ -645,11 +699,14 @@ function click(event) {
   const point = viewportCoordsToSceneCoords(event, api.getAppState());
   const node = nodeAt(point);
   const edge = placed.edges.find(item => item.label && within(point, item.label.x, item.label.y, item.label.width, item.label.height));
-  if (node?.side) traced = node.name === traced ? null : node.name;
+  if (node?.side) {
+    const name = node.names[Math.min(node.names.length - 1, Math.max(0, Math.floor((point.y - node.y - 4) / PORT)))];
+    traced = name === traced ? null : name;
+  }
   else if (edge) traced = edge.names[0] === traced ? null : edge.names[0];
   else if (node) {
     // A row of a folder's box is one of its parts.
-    const row = node.box?.kind === 'module' ? Math.floor((point.y - node.y - 42) / ROW) : -1;
+    const row = node.box && listed(node.box) ? Math.floor((point.y - node.y - 42) / ROW) : -1;
     const part = row >= 0 && row < SHOWN ? node.box.blocks[row] : undefined;
     if (part && !(node.id === picked && part === sheet)) { picked = node.id; sheet = part; }
     else { picked = node.id === picked ? null : node.id; sheet = null; }
@@ -675,6 +732,8 @@ $('fold').onclick = foldAll;
 const canvas = $('canvas');
 canvas.addEventListener('click', click);
 canvas.addEventListener('dblclick', open);
+// Words are measured as they are drawn: draw them again once their font is there, or they are cut short.
+document.fonts.addEventListener('loadingdone', () => { if (placed) paint(); });
 addEventListener('popstate', () => { traced = picked = null; load(true); });
 createRoot(canvas).render(React.createElement(Excalidraw, {
   viewModeEnabled: true,

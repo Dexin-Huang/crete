@@ -104,7 +104,7 @@ test('an arrow is confirmed when the consumer\'s public functions take the produ
   const confirmedBy = (consumer) => fixture(t, {
     'packages/a/index.ts': '/** @does makes the middle */\nexport interface Middle { n: number }\nexport function make(): Middle { return { n: 1 }; }\n',
     'packages/b/index.ts': consumer,
-  }, table => { table.pieces.b.imports.runtime = [{ piece: 'a', paths: ['packages/a/index.ts'] }]; });
+  }, table => { table.pieces.b.imports.runtime = [{ piece: 'a', paths: ['packages/a/index.ts'] }]; table.artifacts.middle.type = 'a::Middle'; });
   const takes = confirmedBy("import type { Middle } from '../a/index.ts';\nexport function take(middle: Middle): number { return middle.n; }\n");
   const view = page(takes.table, takes.result, 'packages');
   assert.deepEqual(view.arrows.find(arrow => arrow.from === 'packages/a').confirmed, ['middle']);
@@ -288,7 +288,7 @@ test('the view server runs only checks the table marks safe and keeps their resu
     { method: 'tools/list' }, { method: 'tools/call', params: { name: 'crete_map' } }, { method: 'no/such' },
   ]);
   assert.equal(replies[0].result.serverInfo.name, 'crete');
-  assert.deepEqual(replies[2].result.tools.map(tool => tool.name), ['crete_brief', 'crete_map', 'crete_page', 'crete_roads', 'crete_api', 'crete_inside', 'crete_data', 'crete_proposals', 'crete_work', 'crete_check', 'crete_gaps', 'crete_diff']);
+  assert.deepEqual(replies[2].result.tools.map(tool => tool.name), ['crete_brief', 'crete_map', 'crete_page', 'crete_roads', 'crete_api', 'crete_inside', 'crete_data', 'crete_proposals', 'crete_work', 'crete_check', 'crete_gaps', 'crete_descriptions', 'crete_diff']);
   const stations = Object.fromEntries(JSON.parse(replies[3].result.content[0].text).stations.map(station => [station.name, station]));
   assert.deepEqual([stations.a.status, stations.a.checks[0].result, stations.b.status], ['failed', 'failed', 'unmeasured']);
   assert.deepEqual(stations.a.produces, ['middle']);

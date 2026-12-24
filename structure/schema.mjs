@@ -43,13 +43,18 @@ export function validateTable(table) {
   }
   if (!object(table) || !Number.isSafeInteger(table.version) || table.version <= 0) return ['version: expected a positive integer schema major (v1 accepts only 1)'];
   if (table.version !== 1) return [`version: unsupported schema major ${table.version}; v1 accepts only 1 (no published version 0)`];
-  record(table, 'table', ['version', 'pieceRoots', 'testPaths', 'contractRoots', 'artifacts', 'inputs', 'deliverables', 'pieces', 'exceptions', 'launchFiles', 'shapes']);
+  record(table, 'table', ['version', 'pieceRoots', 'testPaths', 'contractRoots', 'artifacts', 'inputs', 'deliverables', 'pieces', 'exceptions', 'launchFiles', 'shapes', 'folders']);
   function shapes(value, at) {
     if (record(value, at)) for (const [name, fields] of Object.entries(value)) if (record(fields, `${at}.${name}`)) {
       for (const [field, type] of Object.entries(fields)) if (typeof type !== 'string') bad(`${at}.${name}.${field}`, 'expected the field\'s type as text');
     }
   }
   if ('shapes' in table) shapes(table.shapes, 'shapes');
+  // What a folder of several parts is, in one line; "." is the whole project.
+  if ('folders' in table && record(table.folders, 'folders')) for (const [folder, does] of Object.entries(table.folders)) {
+    if (typeof does !== 'string' || !does.trim() || /[\r\n]/.test(does)) bad(`folders.${folder}`, 'expected one line saying what the folder is');
+    if (folder !== '.' && !Object.values(object(table.pieces) ? table.pieces : {}).some(row => pieceFolder(row?.paths)?.startsWith(folder + '/'))) bad(`folders.${folder}`, 'no part is inside this folder');
+  }
   if ('launchFiles' in table) list(table.launchFiles, 'launchFiles', { paths: true });
   for (const key of ['pieceRoots', 'testPaths', 'contractRoots']) list(table[key], key, { paths: true, nonempty: key === 'contractRoots' });
   for (const key of ['inputs', 'deliverables']) list(table[key], key, { unique: true, noun: 'artifact' });

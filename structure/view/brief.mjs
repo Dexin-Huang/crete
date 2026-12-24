@@ -34,8 +34,10 @@ export function brief(root, table, inventory, gaps, { drafted = false, work = {}
   const lines = [...Map.groupBy(left, file => path.dirname(file))].flatMap(([folder, files]) => files.length >= TOGETHER ? [`${folder}/ (${files.length} files)`] : files);
   const section = (title, list) => list.length ? ['', title, ...list] : [];
   return [
+    ...(table.folders?.['.'] ? [table.folders['.'], ''] : []),
     ...(about ? [about, ''] : []),
     `${inventory.files.length} code files, ${rows.length} parts${drafted ? ', drafted from its packages: there is no structure.json' : ''}. More: crete_api (a part's functions and promises), crete_inside (its files), crete_roads, crete_work, crete_gaps.`,
+    ...section('Folders:', Object.entries(table.folders ?? {}).filter(([folder]) => folder !== '.').map(([folder, does]) => `- ${folder}/: ${does}`)),
     ...section('Parts:', rows.filter(([, row]) => !isCheck(row)).map(line)),
     ...section('Code, by folder:', code),
     ...section('Commands:', scripts.map(script => `- ${script}`)),

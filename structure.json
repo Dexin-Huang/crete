@@ -86,7 +86,7 @@
   ],
   "pieces": {
     "structure": {
-      "does": "holds the code to the table and draws the graph",
+      "does": "holds the code to the table, lists what does not fit or may be out of date, and draws the graph",
       "paths": [
         "structure/**"
       ],
@@ -168,7 +168,7 @@
       ]
     },
     "structure-readers": {
-      "does": "reads every source file into dependency edges",
+      "does": "reads Rust, TypeScript, JavaScript and SQL files into links, public functions, data shapes and tables",
       "paths": [
         "structure/readers/**"
       ],
@@ -307,7 +307,7 @@
       "safe": true
     },
     "structure-view": {
-      "does": "the owner's live view: the graph coloured with measured state",
+      "does": "the map itself: the owner's live page, and the same facts as tools for agents",
       "paths": [
         "structure/view/**"
       ],
@@ -335,13 +335,16 @@
               "structure/shapes.mjs",
               "structure/tracked.mjs",
               "structure/gaps.mjs",
+              "structure/described.mjs",
               "structure/table.mjs"
             ]
           }
         ],
         "test": []
       },
-      "launches": [],
+      "launches": [
+        "structure"
+      ],
       "external": {
         "runtime": [
           "react",
@@ -352,7 +355,8 @@
         "programs": {
           "runtime": [
             "git",
-            "sh"
+            "sh",
+            "node"
           ],
           "test": []
         }
@@ -449,7 +453,7 @@
       ]
     },
     "gate": {
-      "does": "runs the fixed checks on a proposal and lands it on main only if all pass",
+      "does": "runs a change's fixed checks and lands it on main only if all pass; new mess or a dropped promise needs the owner",
       "paths": [
         "packages/gate/**"
       ],
@@ -567,7 +571,7 @@
       }
     },
     "workspace": {
-      "does": "creates job clones and lands or preserves their committed work",
+      "does": "gives each branch its own copy of the project and lands it through the gate, several at once",
       "paths": [
         "packages/workspace/**"
       ],

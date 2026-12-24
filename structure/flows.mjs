@@ -1,7 +1,6 @@
 import { matches } from './globs.mjs';
 import { validateTable, isCheck } from './schema.mjs';
 import { readTracked } from './tracked.mjs';
-import { pieceFolders } from './folders.mjs';
 
 export function checkFlows(root, table, files) {
   const problems = files === undefined ? validateTable(table) : [];
@@ -74,17 +73,18 @@ export function checkFlows(root, table, files) {
   return { problems, dead };
 }
 
-// Confirmation concerns the existence of a typed boundary, not a call or artifact-name match.
+// A wire is confirmed when the artifact names its type, a public function of the consumer takes that type, and the
+// producer defines it or returns it from a public function. It does not prove a call. An artifact without a type, or
+// a producer that hands its data over any other way, stays unconfirmed: a gap in the proof is never shown as proof.
 export function confirmedWires(table, result) {
-  const folders = pieceFolders(table);
-  const contracts = new Set([...folders].filter(([, folder]) => folder.split('/').at(-1) === 'contracts').map(([id]) => id));
+  const pins = result.pins ?? [];
   const rows = Object.entries(table.pieces);
   return rows.flatMap(([from, producer]) => rows.flatMap(([to, consumer]) => {
-    const artifacts = producer.produces.filter(name => consumer.consumes.includes(name));
-    const confirmed = (result.pins ?? []).some(pin => pin.from === to && pin.takes.some(type => {
-      const owners = result.typeOwners?.[type] ?? [];
-      return owners.length === 1 && (owners[0] === from || contracts.has(owners[0]) || type.startsWith('contracts::'));
-    }));
-    return artifacts.map(artifact => ({ from, to, artifact, confirmed }));
+    return producer.produces.filter(name => consumer.consumes.includes(name)).map(artifact => {
+      const type = table.artifacts[artifact].type, owners = result.typeOwners?.[type] ?? [];
+      const confirmed = type !== undefined && pins.some(pin => pin.from === to && pin.takes.includes(type))
+        && ((owners.length === 1 && owners[0] === from) || pins.some(pin => pin.from === from && pin.gives.includes(type)));
+      return { from, to, artifact, confirmed };
+    });
   }));
 }

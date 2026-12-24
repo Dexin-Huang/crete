@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util';
 import { scan } from '../scan.mjs';
 import { validateTable } from '../schema.mjs';
 import { diff, draft } from '../draft.mjs';
+import { outdated } from '../described.mjs';
 import { gapReport, gapsOf } from '../gaps.mjs';
 import { api, data, map, page } from './state.mjs';
 import { serve } from './stdio.mjs';
@@ -110,6 +111,10 @@ const tools = {
       if (piece !== undefined && !table.pieces[piece]) throw new Error(`no piece named ${piece}`);
       return gapReport(gapsOf(table, inventory, strays(root)), { piece, kind });
     },
+  },
+  crete_descriptions: {
+    description: 'The descriptions to reread: each part whose connections changed, or a quarter of whose functions came or went, since its one-line description was last held to the code, with what changed. No tool can judge a sentence: read the part, then correct the line, or, when it still holds, say `Described: <part>` in your commit message. The first call on a project reads its code at each commit that wrote a description and can take minutes; later ones do not.',
+    inputSchema: none, run: () => { const { table, inventory } = read(); return outdated(root, table, inventory); },
   },
   crete_diff: {
     description: 'Where the code and the table disagree: links the table refuses, permissions no code uses any more, and packages with no station of their own.',

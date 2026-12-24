@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.0 (2026-12-24)
+
+Upgrading: an arrow turns solid only when its artifact names its `type`, so a table that names none shows every one as
+declared. `structure record` names the types it can tell; name the rest by hand.
+
+- A wire is confirmed only when its artifact names its `type`, the consumer takes that type and the producer defines or
+  returns it. Before, taking any type from a `contracts` block confirmed every wire into a piece. An artifact with no
+  `type` now shows as declared, not proven.
+- `structure descriptions` (`crete_descriptions` for agents, ⚠ in the view) lists the parts that changed much since
+  their one-line description was written, with what changed.
+- The table may say what a folder of several parts, or the whole project (`.`), is: `folders`. The view shows it on the
+  folder's box in place of the list of its parts.
+- The view draws outside inputs, and deliverables, that touch the same boxes as one, so a large page opens larger.
+
 ## 1.5.0 (2026-12-24)
 
 Upgrading: a project whose SQL touches another piece's tables must now say so in `tables` (`draft` fills it in).

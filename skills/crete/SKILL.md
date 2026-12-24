@@ -32,6 +32,7 @@ line: `node $CRETE/structure/view/mcp.mjs . --print <tool> [--folder F] [--piece
 | `crete_work` | who is changing which parts right now (one workspace per branch), and what the gate did with it |
 | `crete_proposals` | every plan in `proposals/`, measured: what is built, what the code contradicts, whether it worked |
 | `crete_check` | everywhere the code breaks the table; empty means what the checker could read is true |
+| `crete_descriptions` | the parts that changed much since their one-line description was written, with what changed |
 | `crete_gaps` | everything that does not fit the map: counts per kind and part, and with `piece` or `kind` the list, each kind with how to clean it up |
 
 Before you start, read `crete_work`. If someone is changing the same part, choose other work or keep your change
@@ -75,6 +76,15 @@ decision (section 3).
 Asked to clean a project up, or new to one, work down the list, one part and one kind per landing. With no
 `structure.json` yet, `structure gaps` gives the same list from the code alone. Before deleting a `loose` file, look for
 what may still need it: the list goes by what the repository says.
+
+### Descriptions: what the owner reads
+
+The owner knows a part by its one line (`does`), and a folder by its line in the table's `folders`. The checker proves
+the links; only a reader can tell that a sentence misleads. When your change gives a part another job, or takes one
+away, correct its line in the same change (section 3). Asked to keep the map true, go through `crete_descriptions`:
+read each part's code, then judge its line as someone deciding where a new feature goes would. Name its main jobs in plain
+words, claim nothing the code does not do, and say so when it runs only in a tool or a test. When a line still holds, end
+your commit message with `Described: <part>`.
 
 ### Promises: what a part must keep doing
 

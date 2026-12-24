@@ -87,26 +87,34 @@ test('Rust generic arguments preserve concrete types and mark unbounded paramete
   assert.deepEqual(computed, []);
 });
 
-for (const [type, confirmed] of [['a::Signal', true], ['contracts::Signal', true], ['b::Own', false], ['u8', false]]) {
-  test(`scan confirms a wire from the consumer taking ${type}: ${confirmed}`, t => {
+for (const [why, type, takes, gives, confirmed] of [
+  ['the producer defines the type the consumer takes', 'a::Signal', 'a::Signal', 'u8', true],
+  ['the producer returns the shared type the consumer takes', 'contracts::Signal', 'contracts::Signal', 'contracts::Signal', true],
+  ['the consumer takes a shared type the producer never returns', 'contracts::Signal', 'contracts::Signal', 'u8', false],
+  ['the consumer takes another type of the producer', 'a::Signal', 'a::Other', 'a::Signal', false],
+  ['the consumer takes another shared type', 'contracts::Signal', 'contracts::Other', 'contracts::Signal', false],
+  ['the artifact names no type', undefined, 'a::Signal', 'a::Signal', false],
+]) {
+  test(`a wire is ${confirmed ? '' : 'not '}confirmed when ${why}`, t => {
     const { table, result } = fixture(t, {
-      'packages/a/Cargo.toml': manifest('a'),
-      'packages/a/src/lib.rs': 'pub struct Signal;',
+      'packages/a/Cargo.toml': manifest('a') + '[dependencies]\ncontracts = { path = "../contracts" }',
+      'packages/a/src/lib.rs': `pub struct Signal; pub struct Other; pub fn make() -> ${gives.replace('a::', '')} { todo!() }`,
       'packages/b/Cargo.toml': manifest('b') + '[dependencies]\na = { path = "../a" }\ncontracts = { path = "../contracts" }',
-      'packages/b/src/lib.rs': `pub struct Own; pub fn consume(_: ${type}) {} pub fn give() -> a::Signal { todo!() }`,
+      'packages/b/src/lib.rs': `pub fn consume(_: ${takes}) {} pub fn give() -> a::Signal { todo!() }`,
       'packages/contracts/Cargo.toml': manifest('contracts'),
-      'packages/contracts/src/lib.rs': 'pub struct Signal;',
+      'packages/contracts/src/lib.rs': 'pub struct Signal; pub struct Other;',
     }, table => {
       table.pieces.contracts = { ...structuredClone(table.pieces.a), paths: ['packages/contracts/**'] };
       for (const row of Object.values(table.pieces)) { row.readers = ['node', 'rust']; row.imports.runtime = ['*']; }
     });
     assert.deepEqual(result.problems, []);
+    if (type) table.artifacts.middle.type = type;
     const pin = result.pins.find(pin => pin.fn === 'consume');
     assert.equal(pin.file, 'packages/b/src/lib.rs');
     assert.equal(pin.from, 'b');
     const wire = confirmedWires(table, result).find(wire => wire.from === 'a' && wire.to === 'b');
     assert.deepEqual(wire, { from: 'a', to: 'b', artifact: 'middle', confirmed });
-    if (type === 'a::Signal') assert.deepEqual(result.typeOwners[type], ['a']);
+    assert.deepEqual(result.typeOwners['a::Signal'], ['a']);
   });
 }
 
@@ -154,7 +162,7 @@ test('TypeScript checker pins resolve aliases, reexports, generic arguments and 
   assert.deepEqual(result.typeOwners['a::Input'], ['a']);
   assert.deepEqual(pins.find(p => p.fn === 'unknown').unresolved, ['Missing']);
   assert.deepEqual(result.edges.filter(e => e.kind === 'computed'), []);
-  assert.equal(confirmedWires({ pieces: { a: { paths: ['packages/a/**'], produces: ['x'], consumes: [] }, b: { paths: ['packages/b/**'], produces: [], consumes: ['x'] } } }, result)[0].confirmed, true);
+  assert.equal(confirmedWires({ artifacts: { x: { type: 'a::Input' } }, pieces: { a: { paths: ['packages/a/**'], produces: ['x'], consumes: [] }, b: { paths: ['packages/b/**'], produces: [], consumes: ['x'] } } }, result)[0].confirmed, true);
 });
 
 test('TypeScript inferred returns, overloads, unions and bounded generics retain named types', t => {
@@ -339,6 +347,7 @@ for (const language of ['Rust', 'TypeScript']) {
       table.pieces.b.imports.runtime = ['a'];
     });
     assert.deepEqual(result.problems, []);
+    table.artifacts.middle.type = 'a::Matcher';
     for (const [fn, expected, confirmed] of [['bounded', 'a::Matcher', true], ['unbounded', 'generic', false]]) {
       const pin = result.pins.find(pin => pin.fn === fn);
       assert.deepEqual(pin.takes, [expected]);

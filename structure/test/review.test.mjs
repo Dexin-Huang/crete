@@ -242,10 +242,13 @@ test('scan uses one tracked snapshot for readers and flows', t => {
 
 test('repeated scoped bindings do not expand every alias path', () => {
   const source = Array.from({ length: 20 }, (_, n) => `function f${n}() { const a = missing; const b = a; const c = b; const d = c; const e = d; consume(e); }`).join('\n');
-  const script = `import { createNodeReader } from ${JSON.stringify(new URL('../readers/node.mjs', import.meta.url).href)}; const reader = createNodeReader({root: '/repo'}); const text = ${JSON.stringify(source)}; reader.setup([{file:'index.mjs',text}]); console.log(JSON.stringify(reader.edges('index.mjs',text)));`;
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 5000 });
+  const script = `import { createNodeReader } from ${JSON.stringify(new URL('../readers/node.mjs', import.meta.url).href)}; const reader = createNodeReader({root: '/repo'}); const text = ${JSON.stringify(source)}; reader.setup([{file:'index.mjs',text}]); const edges = reader.edges('index.mjs',text); console.log(JSON.stringify({ edges, seconds: process.cpuUsage().user / 1e6 }));`;
+  // The work it takes, not the time: on a busy machine a second of work can take many.
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 60000 });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), []);
+  const { edges, seconds } = JSON.parse(result.stdout);
+  assert.deepEqual(edges, []);
+  assert.ok(seconds < 5, `${seconds} s of work`);
 });
 
 test('object keys and import metadata values do not alias module loaders', t => {

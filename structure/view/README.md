@@ -41,10 +41,13 @@ rectangle, a folder a frame.
 - `arrows`: artifact flows and code use (`import`, `launch`) between boxes on the page. Guards are not arrows: a box's
   `checks` are the check pieces inside it, the check pieces guarding a piece inside it, and the own `check` of a
   piece inside it, named by that piece. Each arrow lists in `confirmed` the artifacts the code confirms
-  (`confirmedWires` of `@crete/structure`: a public function of a consuming piece takes a type the producing piece
-  defines). The page draws an arrow solid when the code confirms every artifact it carries, dashed otherwise.
+  (`confirmedWires` of `@crete/structure`: a public function of a consuming piece takes the artifact's own `type`, and
+  the producing piece defines or returns it). The page draws an arrow solid when the code confirms every artifact it
+  carries, dashed otherwise.
+- `about`: what the table's `folders` says this folder is.
 - `parts`: for a folder of several blocks, each block's `name` and what it `does`.
-- `does`: what a box of one block does, from its table row, else from the marker its code states. `piece`: that
+- `does`: what a box of one block does, from its table row, else from the marker its code states; for a folder of
+  several blocks, its line in the table's `folders`. `piece`: that
   block's name, for its API.
 - `kind`: what the box is, from what the checker measured its pieces use. `module` when it holds more than one
   non-check piece; otherwise `screen`, `model` or `service` when a runtime library on a fixed list in `state.mjs` says

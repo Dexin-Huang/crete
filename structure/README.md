@@ -5,8 +5,8 @@ It reports ownership, dependency, artifact-flow, liveness, and coverage findings
 and draws the same graph as Mermaid. It parses source without executing project
 code or the check commands in the table.
 
-Package version 1.5.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
-See [changes in 1.5.0](CHANGELOG.md).
+Package version 1.6.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
+See [changes in 1.6.0](CHANGELOG.md).
 
 ## Install and run
 
@@ -21,7 +21,7 @@ npm pack ./structure --pack-destination /tmp
 In the consuming project:
 
 ```sh
-npm install --save-dev --save-exact /tmp/crete-structure-1.5.0.tgz
+npm install --save-dev --save-exact /tmp/crete-structure-1.6.0.tgz
 npx --no-install structure check
 ```
 
@@ -36,6 +36,7 @@ structure draw [ROOT] [--level N] [--focus FOLDER] [--depth N] [--check FILE]
 structure draft [ROOT] [--diff]
 structure split [ROOT]
 structure gaps [ROOT] [--json]
+structure descriptions [ROOT] [--json]
 structure apply-proposal PROPOSAL [--root ROOT]
 structure selftest [--json]
 ```
@@ -64,6 +65,14 @@ cannot follow (`computed`), pieces that use each other with no artifact between 
 repository, so look before deleting. With no `structure.json` the code is held to the table
 `draft` would print, and nothing is written. It exits 0 whatever it finds; `check` prints
 the totals.
+
+`descriptions` lists the parts whose `does` line is worth rereading. A sentence cannot be
+checked by a tool, so this measures the part: it is listed when what it takes, gives, uses, runs or
+keeps in a database changed, or when at least a quarter of its public functions (and at least
+five) came or went, since the commit that wrote the line. After rereading, correct the line, or, when it
+still holds, put `Described: <part>` in a commit message as a trailer. The code at those commits is read
+once and kept in the git directory (`crete/described.json`), so the first run is slow. It exits 0
+whatever it finds.
 
 `draw` prints a Mermaid flowchart. Its default folder level is 1. A focused view
 uses `--depth` relative to the focus, defaulting to 1; depth 0 collapses the view.
@@ -140,7 +149,7 @@ under the table's `testPaths` is a fixture and is not read. Crete's gate protect
 
 ## Table reference
 
-All root fields below are required except `launchFiles` and `shapes`. Unknown fields fail throughout the schema,
+All root fields below are required except `launchFiles`, `folders` and `shapes`. Unknown fields fail throughout the schema,
 except inside a piece's optional `meta` object.
 
 | Field | Accepted value |
@@ -154,6 +163,7 @@ except inside a piece's optional `meta` object.
 | `pieces` | Map of piece names to rows |
 | `exceptions` | List of exact exceptions described below |
 | `launchFiles` | Optional list of repository-relative globs selecting JSON launch declarations; defaults to `[]` |
+| `folders` | Optional map of a folder that holds parts to one line saying what it is; `.` is the whole project. The view and `crete_brief` show it |
 | `shapes` | Optional map of type names to `{ field: type text }`: the approved [shapes](#data-shapes-and-databases) |
 
 Artifact names match `^[a-z][a-z0-9-]*$`. Each meaning is a nonempty, single-line
@@ -547,11 +557,11 @@ External Rust types can appear in a pin without a local type owner.
 The `generic` marker has no type owner and cannot confirm a wire.
 `confirmedWires(table, result)`, exported from the package and `/flows`, returns
 one `{ from, to, artifact, confirmed }` for every declared producer-consumer wire.
-A wire is confirmed when any consumer pin takes a type whose unique defining
-piece is the producer or a contracts block. A contracts block is a piece whose
-folder basename is `contracts`, or a tracked Rust crate named `contracts`.
-A return type alone does not confirm a wire. Confirmation does not prove a call,
-match the artifact's name to a type, or require reachability from outer pins.
+A wire is confirmed when its artifact names its `type`, a consumer pin takes that
+type, and the producer is its unique defining piece or has a pin that gives it.
+An artifact with no `type` is never confirmed, and neither is data handed over
+another way (a trait the producer implements, a file, a message). Confirmation
+does not prove a call or require reachability from outer pins.
 The drawing continues to use its existing code-link rule.
 
 Readers also return the block's description from a comment marker:

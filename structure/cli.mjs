@@ -12,15 +12,16 @@ import { apply, validateProposal } from './proposal.mjs';
 import { changedShapes, record } from './shapes.mjs';
 import { gapReport, gapsOf } from './gaps.mjs';
 import { strays } from './tracked.mjs';
+import { outdated } from './described.mjs';
 
-const usage = 'usage: structure <check|scan --json|inventory|draw|draft [--diff]|record|split|gaps [--json]|selftest> [ROOT | --root ROOT] [--table FILE]\n       structure apply-proposal <proposals/name.json> [--root ROOT]';
+const usage = 'usage: structure <check|scan --json|inventory|draw|draft [--diff]|record|split|gaps [--json]|descriptions [--json]|selftest> [ROOT | --root ROOT] [--table FILE]\n       structure apply-proposal <proposals/name.json> [--root ROOT]';
 
 function main(args = process.argv.slice(2)) {
   try {
     const [command, ...rest] = args;
     const commands = {
       check: ['root', 'table'], scan: ['root', 'table', 'json'], inventory: ['root', 'table'],
-      draw: ['root', 'table', 'level', 'focus', 'depth', 'check'], draft: ['root', 'table', 'diff'], selftest: ['json'], record: ['root'], split: ['root'], gaps: ['root', 'table', 'json'],
+      draw: ['root', 'table', 'level', 'focus', 'depth', 'check'], draft: ['root', 'table', 'diff'], selftest: ['json'], record: ['root'], split: ['root'], gaps: ['root', 'table', 'json'], descriptions: ['root', 'json'],
       'apply-proposal': ['root'],
     };
     if (!Object.hasOwn(commands, command)) throw new Error(usage);
@@ -82,6 +83,15 @@ function main(args = process.argv.slice(2)) {
       const next = record(table, scan(root, table)), changed = changedShapes(table, next);
       if (JSON.stringify(next) !== JSON.stringify(table)) writeTable(root, next);
       console.log(changed.map(name => `recorded ${name}`).join('\n') || 'The table already has every shape as the code has it.');
+      return 0;
+    }
+    if (command === 'descriptions') {
+      const invalid = validateTable(table);
+      if (invalid.length) { console.error(invalid.join('\n')); return 1; }
+      const found = outdated(root, table, scan(root, table));
+      if (values.json) { console.log(JSON.stringify(found, null, 2)); return 0; }
+      console.log(found.length ? `${found.length} to reread against the code:` : 'No part has changed much since its description was last held to the code.');
+      for (const { part, does, at, added, gone, links } of found) console.log(`\n${part}: ${does}\n  since ${new Date(at).toISOString().slice(0, 10)}: ${[added.length && `${added.length} functions added`, gone.length && `${gone.length} gone`, ...links].filter(Boolean).join(', ')}`);
       return 0;
     }
     if (command === 'draft') {

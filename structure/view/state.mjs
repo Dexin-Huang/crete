@@ -146,7 +146,7 @@ export function map(table, inventory, { results = {}, stale = new Set(), running
 // and the folders one step below it are boxes naming it as their `parent`.
 export function page(table, inventory, folder, { results = {}, stale = new Set(), running = new Set(), work = {}, expand = [] } = {}) {
   const { boxes, place, edges } = view(table, inventory, { focus: folder, depth: 1, neighbours: true, expand });
-  // A wire is confirmed when the consumer's public functions take a type the producer defines (structure's rule).
+  // Confirmed: the consumer's public functions take the artifact's own type, which the producer defines or returns.
   const confirmed = new Set(confirmedWires(table, inventory).filter(wire => wire.confirmed && place.has(wire.from) && place.has(wire.to))
     .map(wire => [place.get(wire.from), place.get(wire.to), wire.artifact].join('\n')));
   const folders = pieceFolders(table), kept = keptBy(table, inventory);
@@ -164,6 +164,7 @@ export function page(table, inventory, folder, { results = {}, stale = new Set()
     folder,
     trail: ['.', ...segments(folder).map((_, i) => segments(folder).slice(0, i + 1).join('/'))].filter(step => step !== folder),
     everyone,
+    ...(table.folders?.[folder] && { about: table.folders[folder] }),
     boxes: shown.map(({ folder: at, outside, open, expanded, parent }) => {
       const pieces = here(at);
       const checks = outside ? [] : Object.entries(table.pieces)
@@ -189,7 +190,7 @@ export function page(table, inventory, folder, { results = {}, stale = new Set()
         blocks,
         // A folder of several parts says what each one does.
         ...(blocks.length > 1 && { parts: blocks.map(name => ({ name, does: doesOf(table, inventory, name) })) }),
-        does: one && doesOf(table, inventory, one),
+        does: one ? doesOf(table, inventory, one) : at === folder ? undefined : table.folders?.[at],
         ...(one && !outside && { piece: one }),
         rust: blocks.filter(name => table.pieces[name].readers.includes('rust')).length,
         pure: blocks.filter(name => table.pieces[name].pure).length,
