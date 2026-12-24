@@ -2,6 +2,21 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
+// What identifies the present content of every tracked file without reading any: while it stays the same, so does a scan.
+export function stampOf(root) {
+  const listed = spawnSync('git', ['-C', root, 'ls-files', '--stage', '-z'], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout;
+  return listed.split('\0').filter(Boolean).map(entry => {
+    const stat = lstatSync(join(root, entry.slice(entry.indexOf('\t') + 1)), { throwIfNoEntry: false, bigint: true });
+    return `${entry} ${stat?.mtimeNs} ${stat?.size} ${stat?.ino}`;
+  }).join('\n');
+}
+
+// Files in the folder git neither tracks nor ignores: part of no commit, so of no map. A folder holding nothing else is one entry.
+export function strays(root) {
+  const listed = spawnSync('git', ['-C', root, 'ls-files', '--others', '--exclude-standard', '--directory', '--no-empty-directory', '-z'], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout ?? '';
+  return listed.split('\0').filter(file => file && !/(^|\/)node_modules\/?$/.test(file)).sort();
+}
+
 export function readTracked(root) {
   const problems = [], files = [], directories = [], nestedModules = [];
   const listed = spawnSync('git', ['-C', root, 'ls-files', '--stage', '-z'], { encoding: 'utf8', maxBuffer: 1 << 28 });

@@ -83,6 +83,7 @@ export function draft(root) {
     const row = table.pieces[edge.from];
     if (edge.kind === 'import') add(row.imports[edge.phase], edge.target);
     else if (edge.kind === 'launch') add(row.launches, edge.target);
+    else if (edge.kind === 'table') add(row.tables ??= [], `${edge.target}.${edge.detail}`);
     else if (edge.kind === 'external') add(row.external[edge.phase], edge.target);
     else if (edge.kind === 'external-program') add(row.external.programs[edge.phase], edge.target);
     else if (edge.kind === 'computed') (row.dynamic ??= {})[edge.phase] = COMPUTED;
@@ -95,8 +96,8 @@ export function draft(root) {
 // no code does any more, and which packages have no station of their own.
 export function diff(root, table) {
   root = realpathSync(root);
-  const { edges, problems } = scan(root, table);
-  const lines = problems.filter(line => /\): (import|launch) -> /.test(line));
+  const { edges, problems, databases } = scan(root, table);
+  const lines = problems.filter(line => /\): (import|launch|table) -> /.test(line));
   const used = new Set(edges.map(edge => `${edge.from} ${edge.kind} ${edge.phase} ${edge.target}`));
   const usedAnyPhase = new Set(edges.map(edge => `${edge.from} ${edge.kind} ${edge.target}`));
   const target = item => typeof item === 'string' ? item : item.piece;
@@ -108,6 +109,10 @@ export function diff(root, table) {
       if (item !== '*' && !usedAnyPhase.has(`${name} launch ${target(item)}`)) lines.push(`${name}: table allows starting ${target(item)}, the checker sees no code doing it`);
     }
   }
+  for (const [name, row] of Object.entries(table.pieces)) for (const item of row.tables ?? []) {
+    if (!edges.some(edge => edge.kind === 'table' && edge.from === name && matches(`${edge.target}.${edge.detail}`, [item]))) lines.push(`${name}: table allows touching ${item}, the checker sees no SQL doing it`);
+  }
+  for (const name of Object.keys(databases)) if (!table.pieces[name].database) lines.push(`${name}: creates database tables (${Object.keys(databases[name]).join(', ')}) the table does not hold; run structure record`);
   const folders = new Set(pieceFolders(table).values());
   for (const { folder, name } of stations(root, readTracked(root).files)) {
     if (!folders.has(folder)) lines.push(`${folder}: package ${name} has no station of its own`);

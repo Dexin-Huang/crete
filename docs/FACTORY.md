@@ -43,6 +43,7 @@ flowchart LR
     output4(["decision"])
   end
   folder1 -->|"import, launch"| folder2
+  folder2 -->|"database"| folder1
   input0 -->|"structure-table"| folder2
   input1 -->|"source-tree"| folder2
   folder2 -->|"structure-findings"| output0

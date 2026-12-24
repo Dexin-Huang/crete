@@ -19,6 +19,7 @@
     "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {
-    "@crete/protocol": "0.1.0"
+    "@crete/protocol": "0.1.0",
+    "@crete/structure": "1.5.0"
   }
 }

@@ -4,7 +4,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { validateDecision } from "@crete/protocol";
-import { hashToken, RULEBOOK_PATH, resumeGate, stopGate, TESTS_CHECK } from "../src/index.mjs";
+import { gapChanges, hashToken, promiseChanges, RULEBOOK_PATH, resumeGate, stopGate, TESTS_CHECK } from "../src/index.mjs";
+import { fixtureTable } from "./lib/table.mjs";
 import { commit, expectExit, land, open, pass, proposal, readMain, rulebook, runGate, setup } from "./lib/harness.mjs";
 
 const TESTS = { paths: ["test/**", "**/*.test.mjs"] };
@@ -227,4 +228,94 @@ test('custom definition patterns replace defaults and match each line once', asy
 	const reduced = commit(state, candidate, { 'src/spec.txt': 'case important one\n' });
 	assert.equal((await land(gate, proposal(state, { n: 2, base: candidate, candidate: reduced }))).state, 'rejected');
 	assert.match(gate.results('proposal-2')[0].output, /test definitions decreased by 1/);
+});
+
+const KEPT = "test('promise: stock leaves out what it has none of', () => { check(); });\n";
+const withPromise = (t, name) => {
+	const state = setup(t, name);
+	return { state, first: commit(state, state.base, { "stock/test/a.test.mjs": KEPT }) };
+};
+for (const [name, files, dropped] of [
+	["deletes its test", { "stock/test/a.test.mjs": null }, true],
+	["rewords it", { "stock/test/a.test.mjs": KEPT.replace("none of", "little of") }, true],
+	["comments it out", { "stock/test/a.test.mjs": `/*\n${KEPT}*/\n` }, true],
+	["skips it", { "stock/test/a.test.mjs": KEPT.replace("test(", "test.skip(") }, true],
+	["empties its test", { "stock/test/a.test.mjs": KEPT.replace("check();", "") }, true],
+	["moves it to another part", { "stock/test/a.test.mjs": null, "shelf/test/b.test.mjs": KEPT }, false],
+	["renames its file and adds a test", { "stock/test/a.test.mjs": null, "stock/test/c.test.mjs": `${KEPT}test('more', () => { check(); });\n` }, false],
+]) {
+	test(`a promise: a change that ${name} is ${dropped ? "refused without the owner" : "allowed"}`, async (t) => {
+		const { state, first } = withPromise(t, "promise");
+		const gate = await open(t, state);
+		assert.equal((await land(gate, proposal(state, { n: 1, candidate: first }))).state, "landed");
+		const reply = await land(gate, proposal(state, { n: 2, base: first, candidate: commit(state, first, files) }));
+		assert.equal(reply.state, dropped ? "rejected" : "landed");
+		if (dropped) assert.match(reply.decision.reason, /drops the promise "stock leaves out what it has none of" \(stock\/test\/a\.test\.mjs\).*--owner/);
+	});
+}
+test("a promise: the owner can end one, and a revert may undo the one its landing made", async (t) => {
+	const { state, first } = withPromise(t, "promiseowner");
+	const hashFile = join(state.root, "operator-token.sha256");
+	writeFileSync(hashFile, `${hashToken("the-key")}\n`);
+	const gate = await open(t, state, { operatorTokenHashFile: hashFile });
+	assert.equal((await land(gate, proposal(state, { n: 1, candidate: first }))).state, "landed");
+	const { proposalId } = await land(gate, gate.proposeRevert("proposal-1"));
+	assert.equal(gate.reply(proposalId).state, "landed");
+	const again = commit(state, readMain(state), { "stock/test/a.test.mjs": KEPT });
+	assert.equal((await land(gate, proposal(state, { n: 2, base: readMain(state), candidate: again }))).state, "landed");
+	const ended = commit(state, again, { "stock/test/a.test.mjs": null });
+	gate.submitRuleChange(proposal(state, { n: 3, base: again, candidate: ended }), "the-key");
+	await gate.run();
+	assert.equal(gate.reply("proposal-3").state, "landed");
+});
+
+test("a promise: a change that rewrites its test and keeps its words is told apart", (t) => {
+	const { state, first } = withPromise(t, "promisetest");
+	const easier = commit(state, first, { "stock/test/a.test.mjs": KEPT.replace("check()", "true") });
+	const { dropped, retested } = promiseChanges(state.repo, first, easier, [{ path: "stock/test/a.test.mjs" }]);
+	assert.deepEqual([dropped, retested.map(({ promise }) => promise)], [[], ["stock leaves out what it has none of"]]);
+});
+
+const MAPPED = {
+	"structure.json": JSON.stringify(fixtureTable()),
+	"a/index.mjs": "export const a = 1;\n",
+	"a/old.c": "int one;\n",
+	"graph.mjs": "process.exit(0);\n",
+};
+const LOADS = "export const load = name => import(name);\n";
+const mapped = (t, name) => setup(t, name, { rules: rulebook({ checks: [], structureChecks: { check: "graph", timeoutMs: 20_000 } }), files: MAPPED });
+for (const [name, files, refused] of [
+	["adds code no reader reads", { "a/new.c": "int two;\n" }, /adds gaps, what does not fit the map: unread: a\/new\.c.*--owner/],
+	["adds a load the checker cannot follow", { "a/index.mjs": LOADS }, /adds gaps[^;]*computed: a\/index\.mjs/],
+	["leaves a one-off file nothing names", { "a/scratch-result.json": "{}\n" }, /adds gaps[^;]*loose: a\/scratch-result\.json/],
+	["adds a file its code reads", { "a/rates.json": "{}\n", "a/index.mjs": "export const file = new URL('rates.json', import.meta.url);\n" }, null],
+	["renames an unread file", { "a/old.c": null, "a/moved.c": "int one;\n" }, null],
+	["removes one", { "a/old.c": null }, null],
+	["changes one", { "a/old.c": "int three;\n" }, null],
+	["loads by a computed name in a test", { "a/test/a.test.mjs": LOADS }, null],
+]) {
+	test(`a gap: a change that ${name} is ${refused ? "refused without the owner" : "allowed"}`, async (t) => {
+		const state = mapped(t, "gap");
+		const gate = await open(t, state);
+		const reply = await land(gate, proposal(state, { candidate: commit(state, state.base, files) }));
+		assert.equal(reply.state, refused ? "rejected" : "landed", reply.decision?.reason);
+		if (refused) assert.match(reply.decision.reason, refused);
+	});
+}
+
+test("a gap: the owner may add one, and a revert may bring back the one its landing closed", async (t) => {
+	const state = mapped(t, "gapowner");
+	const hashFile = join(state.root, "operator-token.sha256");
+	writeFileSync(hashFile, `${hashToken("the-key")}\n`);
+	const gate = await open(t, state, { operatorTokenHashFile: hashFile });
+	const closed = commit(state, state.base, { "a/old.c": null });
+	assert.equal((await land(gate, proposal(state, { n: 1, candidate: closed }))).state, "landed");
+	const { proposalId } = await land(gate, gate.proposeRevert("proposal-1"));
+	assert.equal(gate.reply(proposalId).state, "landed");
+	const base = readMain(state);
+	const added = commit(state, base, { "a/new.c": "int two;\n" });
+	gate.submitRuleChange(proposal(state, { n: 2, base, candidate: added }), "the-key");
+	await gate.run();
+	assert.equal(gate.reply("proposal-2").state, "landed");
+	assert.deepEqual(gapChanges(state.repo, base, added), [{ kind: "unread", part: "a", where: "a/new.c" }]);
 });

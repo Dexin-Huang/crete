@@ -94,6 +94,9 @@ export function readFile(repo, commit, path) {
 	return result.status === 0 ? result.stdout : null;
 }
 
+/** The paths of a commit's files. */
+export const filesAt = (repo, commit) => run(repo, ["ls-tree", "-r", "--name-only", "-z", commit]).stdout.split("\0").filter(Boolean);
+
 /** The tree of a commit. */
 export const treeOf = (repo, commit) => out(repo, ["rev-parse", `${commit}^{tree}`]);
 

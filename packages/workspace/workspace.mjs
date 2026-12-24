@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linkInstalled } from "@crete/gate/installed";
+import { Line, LINE_LENGTH } from "./line.mjs";
 
 const home = process.env.CRETE_HOME ?? join(homedir(), ".crete-next");
 
@@ -51,26 +52,50 @@ const gateModule = () =>
 		fail(`Crete's gate could not load (${error.message}): run npm ci --no-audit --no-fund in the pinned Crete kit clone`),
 	);
 
+const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
+
 /**
- * Bring `base` (main) into `branch`, which lacks it, with a merge commit in the workspace `dir`; fails, naming why,
- * unless the repository has a table and the two sides changed different pieces since they parted.
+ * Take the repository's landing turn, held only while a landing finds its place in line (line.mjs) and takes it.
+ * Returns its release, or null while another landing has it. A process that ends gives it up.
+ */
+async function takeTurn(ledger) {
+	const { lockLedger } = await gateModule();
+	try {
+		return lockLedger(join(ledger, "turn"));
+	} catch (error) {
+		if (error?.code === "busy") return null;
+		throw error;
+	}
+}
+
+/**
+ * Bring `base` (main, or the landing ahead in line) into `branch`, which lacks it, with a merge commit in the workspace
+ * `dir`; fails, naming why, unless the repository has a table and the two sides changed different pieces since they parted.
+ * A piece that only tests may be changed on both sides, in different files: its tests are apart, and the gate runs them together.
  */
 async function joinMain({ dir, branch, base }) {
 	const byHand = "in the workspace, git pull --no-rebase origin main, then land (the gate must run on what lands)";
-	git(dir, "fetch", "-q", "origin", "main");
 	const settle = (names) => fail(`${branch} and main both changed ${names.join(", ")}: in the workspace, git pull --no-rebase origin main, settle them, then land`);
-	const { touchedPieces, RULEBOOK_PATH } = await gateModule();
+	const { tableAt, touchedPieces, RULEBOOK_PATH } = await gateModule();
 	const fork = git(dir, "merge-base", base, branch);
 	const [theirPaths, ourPaths] = [base, branch].map((tip) => git(dir, "diff", "--name-only", "--no-renames", "-z", fork, tip).split("\0").filter(Boolean));
 	const rules = ["structure.json", RULEBOOK_PATH].filter((path) => theirPaths.includes(path) && ourPaths.includes(path));
 	if (rules.length > 0) settle(rules);
-	// The table of the merge is the table of whichever side changed it: it says whose each changed file is.
-	const table = spawnSync("git", ["-C", dir, "show", `${ourPaths.includes("structure.json") ? branch : base}:structure.json`], { encoding: "utf8" });
-	if (table.status !== 0) fail(`${branch} does not contain main: ${byHand}`);
-	const [theirs, ours] = [theirPaths, ourPaths].map((paths) => touchedPieces(table.stdout, paths));
+	// The table of the merge says whose each changed file is: main's files, with those this branch changed as it has them.
+	let table;
+	try {
+		table = tableAt(dir, base, { paths: ourPaths, commit: branch });
+	} catch (error) {
+		fail(`${branch} does not contain main, and the two do not make one table (${error.message}): ${byHand}`);
+	}
+	if (table === null) fail(`${branch} does not contain main: ${byHand}`);
+	const [theirs, ours] = [theirPaths, ourPaths].map((paths) => touchedPieces(table, paths));
 	const unread = [theirs, ours].find((side) => !side.ok);
 	if (unread) fail(`${branch} does not contain main, and the table does not say which pieces changed (${unread.error}): ${byHand}`);
-	const both = [...ours.value].filter((piece) => theirs.value.has(piece));
+	const rows = JSON.parse(table).pieces;
+	const tests = (piece) => rows[piece] !== undefined && (rows[piece].testOnly || rows[piece].kind !== "runtime");
+	const sameFile = touchedPieces(table, ourPaths.filter((path) => theirPaths.includes(path))).value;
+	const both = [...ours.value].filter((piece) => theirs.value.has(piece) && (!tests(piece) || sameFile.has(piece)));
 	if (both.length > 0) settle(both);
 	const merged = spawnSync("git", ["-C", dir, "merge", "-q", "--no-ff", "-m", `Merge main into ${branch}`, base], { encoding: "utf8" });
 	if (merged.status !== 0) {
@@ -100,7 +125,11 @@ function checkCount(output) {
 
 const hashFile = () => process.env.CRETE_OPERATOR_HASH ?? join(home, "gate", "operator.sha256");
 
-function ownerKey() {
+/** The key as first read: a landing that goes again does not ask the owner again. */
+let keyRead;
+const ownerKey = () => (keyRead ??= readOwnerKey());
+
+function readOwnerKey() {
 	if (process.env.CRETE_OWNER_KEY_COMMAND !== undefined) {
 		if (!process.env.CRETE_OWNER_KEY_COMMAND.trim()) fail("CRETE_OWNER_KEY_COMMAND is empty; set a command that returns a non-empty key");
 		const read = spawnSync(process.env.CRETE_OWNER_KEY_COMMAND, { shell: true, encoding: "utf8", timeout: 30000 });
@@ -143,15 +172,26 @@ function ownerInit(keyPath) {
 
 /**
  * Check `branch` of the workspace clone `dir` against main's rulebook with Crete's gate; fails unless it landed there.
- * Returns null, having done nothing, while another landing holds the gate.
+ * Returns null while another process owns the whole gate, or when `base` did not become main (`arrive` says, once the
+ * landing ahead has left the line): what was checked is then not what would land. `ready` is called once the ledger is open.
  */
-async function gateLand({ dir, branch, base, ledger, owner, bootstrap }) {
-	const { Gate, parseRulebook, RULEBOOK_PATH, deriveStructureChecks } = await gateModule();
+async function gateLand({ dir, branch, base, ledger, owner, bootstrap, arrive, ready }) {
+	const { Gate, gapChanges, parseRulebook, promiseChanges, RULEBOOK_PATH, deriveStructureChecks, tableAt } = await gateModule();
 	const rulebook = parseRulebook(git(dir, "show", `${bootstrap ? branch : base}:${RULEBOOK_PATH}`));
 	if (!rulebook.ok) fail(`rulebook is invalid: ${rulebook.error}; fix it in the workspace and commit before retrying`);
-	const tableText = rulebook.value.structureChecks ? git(dir, "show", `${branch}:structure.json`) : undefined;
-	const derived = tableText !== undefined ? deriveStructureChecks(rulebook.value, git(dir, "show", `${bootstrap ? branch : base}:structure.json`),
-		git(dir, "diff", "--name-only", "--no-renames", base, branch).split("\n").filter(Boolean).map(path => ({ path })), tableText) : rulebook;
+	let tableText;
+	let tableError;
+	let derived = rulebook;
+	if (rulebook.value.structureChecks) {
+		try {
+			tableText = tableAt(dir, branch) ?? undefined;
+			derived = deriveStructureChecks(rulebook.value, tableAt(dir, bootstrap ? branch : base),
+				git(dir, "diff", "--name-only", "--no-renames", base, branch).split("\n").filter(Boolean).map(path => ({ path })), tableText);
+		} catch (error) {
+			tableError = error.message;
+			derived = { ok: false, error: tableError };
+		}
+	}
 	const specs = derived.ok ? derived.value.checks : [];
 	const label = check => {
 		const name = specs.find(spec => spec.name === check.name)?.station ?? check.name;
@@ -167,11 +207,13 @@ async function gateLand({ dir, branch, base, ledger, owner, bootstrap }) {
 	if (owner && !existsSync(operatorTokenHashFile)) fail("owner is not initialized; run crete-workspace owner init with the intended CRETE_HOME before land --owner");
 	let gate;
 	try {
-		gate = await Gate.open({ dir: ledger, repo: dir, operatorTokenHashFile });
+		// The clone's main follows the repository's before the gate reads it again: elsewhere than the base is `stale`.
+		gate = await Gate.open({ dir: ledger, repo: dir, operatorTokenHashFile, owns: proposalId, beforeLanding: async () => git(dir, "update-ref", "refs/heads/main", await arrive()) });
 	} catch (error) {
 		if (error?.code === "busy") return null;
 		throw error;
 	}
+	ready();
 	let reply;
 	let results;
 	try {
@@ -185,22 +227,24 @@ async function gateLand({ dir, branch, base, ledger, owner, bootstrap }) {
 	const decision = reply.decision;
 	const audit = `node ${shellWord(fileURLToPath(import.meta.resolve("@crete/gate/cli")))} audit --dir ${shellWord(ledger)} --proposal ${proposalId}`;
 	if (decision?.state !== "landed") {
+		if ((await arrive()) !== base) return null;
 		const checks = (decision?.checks ?? []).map((check) => `  ${label(check)}: ${check.result}${check.required ? "" : " (optional)"}`).join("\n");
 		const reason = decision?.reason?.replace("<branch>", shellWord(branch));
 		const retry = reason?.includes("this changes the rules") ? "" : "fix the finding, commit, and retry land\n";
-		let findings = "";
+		let findings = tableError ?? "";
 		if (tableText !== undefined && reason?.includes("this changes the rules")) {
 			try {
 				const table = JSON.parse(tableText);
 				const { scan } = await import("@crete/structure/scan");
 				findings = scan(dir, table).problems.join("\n");
 			} catch (error) {
-				findings = error instanceof SyntaxError ? "structure.json: invalid JSON" : `structure scan: ${error.message}`;
+				findings = `structure scan: ${error.message}`;
 			}
 		}
 		fail(`the gate did not land ${branch}: ${decision?.state ?? reply.state}${reason ? ` (${reason})` : ""}\n${checks}\n${findings}\n${(results ?? []).filter(check => check.result !== "passed").map(check => check.output).join("\n")}\n${retry}audit: ${audit}`);
 	}
-	return { results, audit, head: decision.main, table: tableText === undefined ? undefined : JSON.parse(tableText), specs, label };
+	const changed = git(dir, "diff", "--name-only", "--no-renames", base, branch).split("\n").filter(Boolean).map((path) => ({ path }));
+	return { results, audit, promises: promiseChanges(dir, base, branch, changed), gaps: owner && !bootstrap && tableText !== undefined ? gapChanges(dir, base, branch) : [], head: decision.main, table: tableText === undefined ? undefined : JSON.parse(tableText), specs, label };
 }
 
 function recordMapResults(repo, evidence) {
@@ -265,29 +309,99 @@ async function main([verb, branch, ...rest]) {
 		const owner = rest[0] === "--owner";
 		const gate = rest[0] === "--" ? rest.slice(1) : [];
 		if (git(repo, "branch", "--show-current") !== "main") fail(`${repo} is not on main`);
-		// One turn: the branch on the main of this moment, through the gate, onto main. Another turn follows when
-		// another landing holds the gate, or moved main while this one's checks ran.
-		const deadline = Date.now() + LAND_WAIT_MS;
+		const deadline = Date.now() + LAND_WAIT_MS, ledger = join(root, ".gate");
+		const inTime = (why) => {
+			if (Date.now() > deadline) fail(`${branch} did not land in ${LAND_WAIT_MS / 60_000} minutes: ${why}; the work is kept, land again`);
+		};
+		/** Main as it is now, with its commits in the workspace. */
+		const mainHere = () => {
+			git(dir, "fetch", "-q", "origin", "main");
+			return git(repo, "rev-parse", "main");
+		};
+		// Each round: the branch on the last landing in line, or on main when none is; through the gate beside the others;
+		// onto main once the ones ahead are there. When one of them did not land, the branch goes back to its own commits
+		// and takes a new place.
+		const own = git(dir, "rev-parse", branch);
 		for (;;) {
-			const base = git(repo, "rev-parse", "main");
-			const governed = spawnSync("git", ["-C", repo, "cat-file", "-e", `${base}:.crete/rulebook.json`], { stdio: "ignore" }).status === 0;
+			const main = mainHere();
+			const governed = spawnSync("git", ["-C", repo, "cat-file", "-e", `${main}:.crete/rulebook.json`], { stdio: "ignore" }).status === 0;
 			const installsRules = !governed && spawnSync("git", ["-C", dir, "cat-file", "-e", `${branch}:.crete/rulebook.json`], { stdio: "ignore" }).status === 0;
 			if (installsRules && !owner) fail("installing the first rulebook is the owner's act: run crete-workspace owner init, then land <branch> --owner");
 			if (governed && gate.length > 0) fail(`${basename(repo)} is governed by its rulebook: land without a command, and Crete's gate checks the branch`);
 			if (!governed && !owner && gate.length === 0) fail("land runs a gate first: crete-workspace land <branch> -- <command> (or commit .crete/rulebook.json in the workspace and land --owner)");
 			refuseLoss("");
-			if (!contains(dir, branch, base)) await joinMain({ dir, branch, base });
-			// The final fast-forward fails on uncommitted edits in the checkout to a file the branch changes, and a gate
-			// that already recorded a landing will not take the same commit again: refuse before the gate, not after it.
-			const touched = git(dir, "diff", "--name-only", `${base}..${branch}`).split("\n").filter(Boolean);
-			const blocking = touched.length ? git(repo, "status", "--porcelain", "--", ...touched) : "";
-			if (blocking) fail(`the checkout has uncommitted edits to files ${branch} changes; commit or move them first:\n${blocking}`);
-			let evidence;
-			if (governed || owner) evidence = await gateLand({ dir, branch, base, ledger: join(root, ".gate"), owner, bootstrap: !governed });
-			else if (spawnSync(gate[0], gate.slice(1), { cwd: dir, stdio: "inherit" }).status !== 0) fail("the gate failed: nothing landed");
-			const waited = evidence === null;
-			if (!waited) refuseLoss(" after the gate");
-			if (!waited && git(repo, "rev-parse", "main") === base) {
+			const lined = governed || owner;
+			/** The branch without what a round merged into it. Work committed or edited meanwhile stops the landing. */
+			const undo = (from) => {
+				if (git(dir, "rev-parse", branch) !== from) fail(`${branch} got new commits while it was landing: land again`);
+				if (from !== own) git(dir, "reset", "-q", "--keep", own);
+				// The clone's main stood at what was checked, which may never land: back to where the branch left main.
+				git(dir, "update-ref", "refs/heads/main", git(dir, "merge-base", own, main));
+			};
+			const turn = lined ? await takeTurn(ledger) : () => {};
+			if (turn === null) {
+				inTime("other landings kept taking places in line");
+				await pause();
+				continue;
+			}
+			let base = main, ahead, leave = () => {}, evidence;
+			try {
+				const line = lined ? new Line(ledger, (await gateModule()).lockLedger) : undefined;
+				const places = line?.places() ?? [];
+				if (places.length >= LINE_LENGTH) {
+					inTime("the line stayed full");
+					turn();
+					await pause();
+					continue;
+				}
+				ahead = places.at(-1);
+				// With nobody ahead main cannot move by a landing: read it with the turn held.
+				if (ahead === undefined) base = lined ? mainHere() : main;
+				else {
+					git(dir, "fetch", "-q", ahead.dir, ahead.branch);
+					base = ahead.candidate;
+				}
+				if (!contains(dir, branch, base)) {
+					try {
+						await joinMain({ dir, branch, base });
+					} catch (error) {
+						if (ahead === undefined) throw error;
+						// It meets the work ahead, which is not on main yet. What already meets main is said now; the rest waits.
+						if (!contains(dir, branch, main)) {
+							await joinMain({ dir, branch, base: main });
+							undo(git(dir, "rev-parse", branch));
+						}
+						turn();
+						while (!line.left(ahead.place)) {
+							inTime(`${ahead.branch}, ahead in line, changes the same part and has not landed`);
+							await pause();
+						}
+						continue;
+					}
+				}
+				// The final fast-forward fails on uncommitted edits in the checkout to a file the branch changes, and a gate
+				// that already recorded a landing will not take the same commit again: refuse before the gate, not after it.
+				const touched = git(dir, "diff", "--name-only", `${base}..${branch}`).split("\n").filter(Boolean);
+				const blocking = touched.length ? git(repo, "status", "--porcelain", "--", ...touched) : "";
+				if (blocking) fail(`the checkout has uncommitted edits to files ${branch} changes; commit or move them first:\n${blocking}`);
+				const candidate = git(dir, "rev-parse", branch);
+				if (lined) {
+					leave = line.enter({ branch, dir, candidate }, ahead);
+					const arrive = async () => {
+						while (ahead !== undefined && !line.left(ahead.place)) await pause();
+						return mainHere();
+					};
+					evidence = await gateLand({ dir, branch, base, ledger, owner, bootstrap: !governed, arrive, ready: turn });
+				} else if (spawnSync(gate[0], gate.slice(1), { cwd: dir, stdio: "inherit" }).status !== 0) fail("the gate failed: nothing landed");
+				if (evidence === null || git(repo, "rev-parse", "main") !== base) {
+					undo(candidate);
+					inTime("main kept moving, or the landings ahead kept failing, while its checks ran");
+					leave();
+					turn();
+					await pause();
+					continue;
+				}
+				refuseLoss(" after the gate");
 				git(repo, "fetch", "-q", dir, branch);
 				execFileSync("git", ["-C", repo, "merge", "-q", "--ff-only", "FETCH_HEAD"], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, CRETE_LANDING: "1" } });
 				if (governed || owner) closeSideDoor(repo);
@@ -295,6 +409,9 @@ async function main([verb, branch, ...rest]) {
 				remove();
 				if (evidence) {
 					for (const check of evidence.results) console.log(`${evidence.label(check)}: ${check.result} (${checkCount(check.output)})`);
+					for (const { promise, path } of evidence.promises.dropped) console.log(`ended with the owner's key: the promise ${JSON.stringify(promise)} (${path})`);
+					for (const { kind, where } of evidence.gaps) console.log(`added with the owner's key: a gap, ${kind}: ${where}`);
+					for (const { promise, path } of evidence.promises.retested) console.log(`changed the test of the promise ${JSON.stringify(promise)} (${path})`);
 					console.log(`landed ${evidence.head}`);
 					console.log(`audit: ${evidence.audit}`);
 				} else {
@@ -302,9 +419,10 @@ async function main([verb, branch, ...rest]) {
 					console.log(`command: passed (count not reported)\nlanded ${head}\naudit: git show --stat ${head}`);
 				}
 				return;
+			} finally {
+				leave();
+				turn();
 			}
-			if (Date.now() > deadline) fail(`${branch} did not land in ${LAND_WAIT_MS / 60_000} minutes: ${waited ? "another landing holds the gate" : "main kept moving while its checks ran"}; the work is kept, land again`);
-			if (waited) await new Promise((resolve) => setTimeout(resolve, 500));
 		}
 	}
 	refuseLoss("");

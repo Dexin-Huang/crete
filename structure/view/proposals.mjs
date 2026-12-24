@@ -6,6 +6,7 @@ import { scan } from '../scan.mjs';
 import { checkOf, isCheck, validateTable } from '../schema.mjs';
 import { page } from './state.mjs';
 import { pieceFolders } from '../folders.mjs';
+import { changedShapes, shapeFindings } from '../shapes.mjs';
 
 // A proposal is a plan written beside the table, in `proposals/<name>.json`: `why` (the hypothesis), `checks` (the
 // checks, by piece, that must pass for it to have worked) and `table`, a JSON merge patch (RFC 7386) of structure.json in
@@ -40,7 +41,7 @@ function links(table) {
 const problemsOf = (proposal, extra) => ({ status: 'invalid', ...(proposal?.why && { why: proposal.why }), items: [], checks: [], problems: extra });
 
 // What of a proposal the code holds. Items: each new piece (built once a tracked file is its), each removal (done once
-// none is), each new link between pieces (built once code in one uses the other). `problems` are the checker's
+// none is), each new link between pieces (built once code in one uses the other), each planned shape. `problems` are the checker's
 // findings against the patched table that it does not have against the table, apart from a new piece owning no files
 // yet: where the code went another way. Status: invalid, not started, building, contradicted,
 // built, failed or worked (every named check passed on the current code).
@@ -68,10 +69,15 @@ export function measure(root, table, proposal, { results = {}, stale = new Set()
     const [from, to] = link.split('\n');
     items.push({ kind: 'link', from, to, built: code.has(link) });
   }
+  // A planned type or database table is built once the code has exactly the planned fields.
+  const differing = shapeFindings(merged, after);
+  const plannedShapes = new Set(changedShapes(table, merged));
+  for (const name of plannedShapes) items.push({ kind: 'shape', name, built: !differing.some(finding => finding.name === name) });
+  const awaited = new Set(differing.filter(finding => plannedShapes.has(finding.name)).map(finding => finding.message));
   // A piece not built yet is expected to own no files; every other new finding is the code going another way.
   const unbuilt = new Set(items.filter(item => item.kind === 'piece' && !item.built).map(item => item.name));
   const known = new Set(before.problems);
-  const problems = after.problems.filter(problem => !known.has(problem) && ![...names(problem)].some(name => unbuilt.has(name)));
+  const problems = after.problems.filter(problem => !known.has(problem) && !awaited.has(problem) && ![...names(problem)].some(name => unbuilt.has(name)));
   const checks = (proposal.checks ?? []).map(name => {
     const result = results[name];
     if (!merged.pieces[name] || !checkOf(merged.pieces[name])) return { name, result: 'no such check' };

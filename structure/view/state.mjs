@@ -2,6 +2,8 @@ import { view } from '../draw.mjs';
 import { checkOf, isCheck } from '../schema.mjs';
 import { ownersOf, pieceFolders } from '../folders.mjs';
 import { confirmedWires } from '../flows.mjs';
+import { compare, reached } from '../shapes.mjs';
+import { sizes } from './inside.mjs';
 
 const segments = folder => folder === '.' ? [] : folder.split('/');
 
@@ -11,14 +13,15 @@ const SCREEN = /^(three|react|react-dom|@earendil-works\/pi-tui|ratatui|bevy|egu
 const MODEL = /^(@earendil-works\/pi-ai|@anthropic-ai\/sdk|openai|@google\/genai|async-openai)(\/|$)/;
 const SERVICE = /^(axum|hyper|actix-web|warp|express|fastify|koa|ws)(\/|$)/;
 const STORAGE = /^(rusqlite|sqlx|diesel|sea-orm|redb|sled|rocksdb|heed|lmdb|tokio-postgres|postgres|mongodb|redis|ioredis|duckdb|better-sqlite3|sqlite3|node:sqlite|pg|mysql2|@prisma\/client|drizzle-orm|knex|level)(\/|$)/;
-export function kindOf(rows) {
+// A block that creates database tables keeps data, whichever library it opens them with (`keeps`).
+export function kindOf(rows, keeps = false) {
   const blocks = rows.filter(row => !isCheck(row));
   if (!blocks.length) return rows.length ? 'check' : 'part';
   const uses = blocks.flatMap(row => row.external.runtime);
   if (uses.some(name => SCREEN.test(name))) return 'screen';
   if (uses.some(name => MODEL.test(name))) return 'model';
   if (uses.some(name => SERVICE.test(name))) return 'service';
-  if (uses.some(name => STORAGE.test(name))) return 'storage';
+  if (keeps || uses.some(name => STORAGE.test(name))) return 'storage';
   if (blocks.some(row => row.launches.length || row.external.programs?.runtime?.length)) return 'programs';
   if (blocks.every(row => row.pure)) return 'logic';
   return 'part';
@@ -43,15 +46,55 @@ const doesOf = (table, inventory, name) => table.pieces[name].does ?? (inventory
 // A piece's public functions, as the checker read them from its code.
 const pinsOf = (inventory, names) => (inventory.pins ?? []).filter(pin => names.includes(pin.from)).map(({ from, ...pin }) => pin);
 
+// The rules a piece promises to keep, each with the test that proves it, as read from its tests.
+const promisesOf = (inventory, name) => (inventory.promises ?? []).filter(item => item.from === name).map(({ from, ...promise }) => promise);
+
+// Where each piece keeps data outside SQL: `name`, and the other pieces that put data there or take it out.
+export function keptBy(table, inventory) {
+  const folders = pieceFolders(table), of = files => [...new Set(files.map(file => ownersOf(file, folders)[0]))], out = {};
+  for (const { where, puts, takes } of inventory.stores?.() ?? []) {
+    const fill = of(puts), empty = of(takes);
+    for (const piece of fill) (out[piece] ??= []).push({ name: where, filledBy: fill.filter(name => name !== piece), readBy: empty.filter(name => name !== piece && !fill.includes(name)), puts, takes });
+  }
+  return out;
+}
+const keepsData = (inventory, names, kept) => names.some(name => inventory.databases?.[name] || kept[name]);
+// Approved and code side by side: `approved` when they are equal, `differs` when not, `not approved yet` when the
+// table holds no copy.
+const sheet = (name, approved, code, rest = {}) => {
+  const fields = compare(approved, code);
+  return { name, ...rest, state: !approved ? 'not approved yet' : fields.every(field => field.state === 'match') && code ? 'approved' : 'differs', fields: approved ? fields : fields.map(({ name, type }) => ({ name, type })) };
+};
+const databaseOf = (table, inventory, piece) => {
+  const approved = table.pieces[piece].database, code = inventory.databases?.[piece] ?? {};
+  return [...new Set([...Object.keys(code), ...Object.keys(approved ?? {})])].map(name => sheet(name, approved && (approved[name] ?? {}), code[name]));
+};
+
+// The data sheet of an artifact or of a named type: its fields as the code has them against the approved copy in the
+// table, then those of every type inside it. An artifact whose `type` the table does not name has no `shapes`.
+export function data(table, inventory, name) {
+  const artifact = Object.hasOwn(table.artifacts, name) ? table.artifacts[name] : undefined;
+  const type = artifact ? artifact.type : name;
+  if (!artifact && !Object.hasOwn(inventory.shapes ?? {}, type)) throw new Error(`no artifact or type named ${name}`);
+  const side = key => Object.entries(table.pieces).filter(([, row]) => row[key].includes(name)).map(([piece]) => piece);
+  const names = type === undefined ? [] : [...new Set([type, ...reached(inventory.shapes ?? {}, type)])];
+  return {
+    name, ...(artifact && { meaning: artifact.meaning, contract: artifact.contract, from: side('produces'), to: side('consumes') }), ...(type !== undefined && { type }),
+    shapes: names.map(id => sheet(id, table.shapes?.[id], inventory.shapes[id]?.fields, { file: inventory.shapes[id]?.file })),
+  };
+}
+
 // One chip's data sheet: what it is, the data it takes and gives, and the functions the code of other pieces can call
 // (`functions`), apart from those only its own files use (`inner`).
 export function api(table, inventory, name) {
   const row = table.pieces[name];
   if (!row) throw new Error(`no piece named ${name}`);
-  const pins = pinsOf(inventory, [name]);
+  const pins = pinsOf(inventory, [name]), kept = keptBy(table, inventory);
   return {
-    name, folder: pieceFolders(table).get(name), kind: isCheck(row) ? 'check' : kindOf([row]), does: doesOf(table, inventory, name),
-    consumes: row.consumes, produces: row.produces,
+    name, folder: pieceFolders(table).get(name), kind: isCheck(row) ? 'check' : kindOf([row], keepsData(inventory, [name], kept)), does: doesOf(table, inventory, name),
+    promises: promisesOf(inventory, name), consumes: row.consumes, produces: row.produces,
+    ...(inventory.databases?.[name] || row.database ? { database: databaseOf(table, inventory, name) } : {}),
+    ...(kept[name] && { stores: kept[name] }),
     functions: pins.filter(pin => !pin.inner), inner: pins.filter(pin => pin.inner).map(({ inner, ...pin }) => pin),
   };
 }
@@ -73,7 +116,8 @@ const statusOf = checks => {
 
 // The whole map in one object, for agents: every station with what it is, what flows in and out, what it uses, its
 // checks and their last measured results, and the checker's findings. Pages are views of this; this is the state.
-export function map(table, inventory, { results = {}, stale = new Set(), running = new Set(), work = {} } = {}) {
+export function map(table, inventory, { results = {}, stale = new Set(), running = new Set(), work = {}, history = new Map() } = {}) {
+  const size = sizes(table, inventory, history), kept = keptBy(table, inventory);
   const folders = pieceFolders(table);
   const measure = name => {
     const result = results[name];
@@ -83,12 +127,13 @@ export function map(table, inventory, { results = {}, stale = new Set(), running
     const checks = Object.entries(table.pieces).filter(([other, r]) => other === name ? checkOf(r) : isCheck(r) && r.guards.includes(name)).map(([other]) => measure(other));
     const does = doesOf(table, inventory, name);
     return {
-      name, folder: folders.get(name), kind: isCheck(row) ? 'check' : kindOf([row]), ...(does && { does }), pure: row.pure === true,
-      consumes: row.consumes, produces: row.produces,
+      name, folder: folders.get(name), kind: isCheck(row) ? 'check' : kindOf([row], keepsData(inventory, [name], kept)), ...(does && { does }), pure: row.pure === true,
+      consumes: row.consumes, produces: row.produces, size: size[name],
       uses: [...new Set(row.imports.runtime.map(target))], launches: [...new Set(row.launches.map(target))],
       libraries: row.external.runtime.filter(name => !name.endsWith('/**')), programs: row.external.programs?.runtime ?? [],
       ...(isCheck(row) && { guards: row.guards, command: row.command }),
-      checks, status: statusOf(checks), work: work[name] ?? [], pins: pinsOf(inventory, [name]),
+      checks, status: statusOf(checks), work: work[name] ?? [], functions: pinsOf(inventory, [name]).filter(pin => !pin.inner).length, promises: promisesOf(inventory, name).length,
+      ...(inventory.databases?.[name] && { database: Object.keys(inventory.databases[name]) }), ...(kept[name] && { stores: kept[name].map(({ puts, takes, ...store }) => store) }),
       unseen: Boolean(row.dynamic), excused: table.exceptions.some(item => item.kind === 'dead-station' && item.piece === name),
     };
   });
@@ -104,7 +149,7 @@ export function page(table, inventory, folder, { results = {}, stale = new Set()
   // A wire is confirmed when the consumer's public functions take a type the producer defines (structure's rule).
   const confirmed = new Set(confirmedWires(table, inventory).filter(wire => wire.confirmed && place.has(wire.from) && place.has(wire.to))
     .map(wire => [place.get(wire.from), place.get(wire.to), wire.artifact].join('\n')));
-  const folders = pieceFolders(table);
+  const folders = pieceFolders(table), kept = keptBy(table, inventory);
   const here = box => [...place].filter(([, at]) => at === box).map(([name]) => name);
   const shown = boxes.filter(box => box.folder !== folder || here(folder).length);
   const ends = new Set(shown.map(box => box.folder));
@@ -133,12 +178,14 @@ export function page(table, inventory, folder, { results = {}, stale = new Set()
       const one = blocks.length === 1 ? blocks[0] : !blocks.length && inside.length === 1 ? inside[0] : undefined;
       return {
         folder: at, outside, open, self: at === folder, own, pieces, ...(expanded && { expanded }), ...(parent && { parent }),
-        kind: outside ? 'outside' : blocks.length > 1 ? 'module' : kindOf(rows),
+        kind: outside ? 'outside' : blocks.length > 1 ? 'module' : kindOf(rows, keepsData(inventory, blocks, kept)),
         paths: rows.flatMap(row => row.paths),
         uses: [...new Set(runtime.flatMap(row => row.external.runtime).filter(name => !name.endsWith('/**')))].sort(),
         programs: [...new Set(runtime.flatMap(row => row.external.programs?.runtime ?? []))].sort(),
         launches: [...new Set(runtime.flatMap(row => row.launches))].sort(),
         stations: inside.length,
+        ...(blocks.length === 1 && inventory.databases?.[blocks[0]] && { database: Object.keys(inventory.databases[blocks[0]]) }),
+        ...(!outside && blocks.some(name => kept[name]) && { stores: blocks.flatMap(name => kept[name] ?? []) }),
         blocks,
         // A folder of several parts says what each one does.
         ...(blocks.length > 1 && { parts: blocks.map(name => ({ name, does: doesOf(table, inventory, name) })) }),

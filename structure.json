@@ -96,7 +96,8 @@
             "piece": "structure-readers",
             "paths": [
               "structure/readers/index.mjs",
-              "structure/readers/rust-parse.mjs"
+              "structure/readers/rust-parse.mjs",
+              "structure/readers/sql.mjs"
             ]
           }
         ],
@@ -330,7 +331,11 @@
               "structure/draft.mjs",
               "structure/globs.mjs",
               "structure/flows.mjs",
-              "structure/proposal.mjs"
+              "structure/proposal.mjs",
+              "structure/shapes.mjs",
+              "structure/tracked.mjs",
+              "structure/gaps.mjs",
+              "structure/table.mjs"
             ]
           }
         ],
@@ -357,7 +362,10 @@
       ],
       "dynamic": {
         "runtime": "Runs the check commands the governed table marks safe."
-      }
+      },
+      "tables": [
+        "gate.proposals"
+      ]
     },
     "protocol": {
       "does": "validates gate messages against the shared contract",
@@ -447,7 +455,8 @@
       ],
       "imports": {
         "runtime": [
-          "protocol"
+          "protocol",
+          "structure"
         ],
         "test": [
           "protocol"
@@ -480,7 +489,8 @@
           ],
           "fields": {
             "dependencies": [
-              "@crete/protocol"
+              "@crete/protocol",
+              "@crete/structure"
             ],
             "optionalDependencies": "absent",
             "peerDependencies": "absent",

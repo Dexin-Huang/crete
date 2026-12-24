@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { copyFileSync, mkdirSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -28,8 +28,7 @@ test('compiler failures before removal are discarded', async () => {
 test('planted Rust source omission is caught despite the correct Cargo declaration', async () => {
   const root = workspace({});
   try {
-    mkdirSync(join(root, 'readers'));
-    for (const file of ['rust.mjs', 'rust-parse.mjs', 'rust-pins.mjs', 'says.mjs']) copyFileSync(new URL('../readers/' + file, import.meta.url), join(root, 'readers', file));
+    cpSync(new URL('../readers', import.meta.url), join(root, 'readers'), { recursive: true });
     symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(root, 'node_modules'), 'dir');
     const patch = spawnSync('git', ['apply', '--recount', fileURLToPath(new URL('./planted-rust.patch', import.meta.url))], { cwd: root, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
     assert.equal(patch.status, 0, patch.stderr);

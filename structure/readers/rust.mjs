@@ -2,6 +2,8 @@ import { posix as path } from 'node:path';
 import { parseRust } from './rust-parse.mjs';
 import { parse } from 'smol-toml';
 import { rustPins } from './rust-pins.mjs';
+import { forgetTrees, rustStrings } from './rust-parse.mjs';
+import { holdsSql } from './sql.mjs';
 
 const rustName = name => name.replaceAll('-', '_');
 const computed = to => ({ kind: 'computed', to });
@@ -573,14 +575,19 @@ const files = ['**/*.rs', '**/Cargo.toml'];
 export default {
   name: 'rust',
   files,
+  data: ['**/Cargo.toml'],
   manifests: files,
+  inside() { return signatures.inside; },
   setup(manifests, paths) {
+    forgetTrees();
     index = cargoIndex(manifests.filter(({ file }) => file.endsWith('Cargo.toml')), paths);
     signatures = rustPins(index, manifests);
   },
   does(file) { return signatures.does.get(file); },
   pins(file) { return signatures.pins.get(file) ?? []; },
   typeDefinitions() { return signatures.definitions; },
+  shapes() { return signatures.shapes; },
+  sql(file, text) { return file.endsWith('.rs') && holdsSql(text) ? rustStrings(text).filter(holdsSql) : []; },
   edges(file, text) {
     const { crates, entries } = index;
     const dir = path.dirname(file);

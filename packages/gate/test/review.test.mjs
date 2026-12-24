@@ -335,7 +335,8 @@ test("11: a stop set after the first stop check but before the move keeps main w
 	expectExit(await runGate(state, "submit", proposal(state, { candidate })), 0);
 	const running = startGate(state, "run", undefined, { pauseAt: "landing.recorded:1000" });
 	await running.paused;
-	expectExit(await runGate(state, "stop", undefined, { args: ["--reason", "late stop"] }), 0);
+	// Set here, not by the command: starting a process may outlast the pause on a busy machine.
+	stopGate(state.dir, "late stop");
 	const result = await running.done;
 	assert.equal(result.lines[0].state, "landing");
 	assert.match(result.lines[0].reason, /stop switch is on: late stop/);

@@ -11,8 +11,11 @@ import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { scan } from '../scan.mjs';
 import { checkOf, validateTable } from '../schema.mjs';
-import { api, isStale, page, map } from './state.mjs';
-import { git as gitIn, storeOf, changedSince as changedIn } from './results.mjs';
+import { readTable } from '../table.mjs';
+import { api, data, isStale, page, map } from './state.mjs';
+import { git as gitIn, storeOf, changedSince as changedIn, historyOf } from './results.mjs';
+import { inside } from './inside.mjs';
+import { roads } from './roads.mjs';
 import { work as workIn, workByPiece } from './work.mjs';
 import { readProposals, measure, proposedPage } from './proposals.mjs';
 
@@ -23,14 +26,28 @@ const runsChecks = values['run-checks'];
 const root = resolve(positionals[0] ?? process.cwd());
 const git = (...args) => gitIn(root, ...args);
 const store = storeOf(root);
-const results = existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')) : {};
+const results = {};
 const running = new Set(), queue = [], listeners = new Set();
-let table, inventory, head, tableStamp, stale = new Set(), work = {}, workStamp;
+let table, inventory, history, head, tableStamp, storeStamp, stale = new Set(), work = {}, workStamp;
+// Checks run as the gate runs them: nothing of the terminal this server was started from reaches them.
+const checkEnv = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'LANG', 'RUSTUP_HOME', 'CARGO_HOME'].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
+
+// A landing stores the results of the checks its gate ran: the later result of a check is the one that counts.
+function absorb() {
+  const stamp = existsSync(store) ? statSync(store).mtimeMs : undefined;
+  if (stamp === undefined || stamp === storeStamp) return [];
+  storeStamp = stamp;
+  const found = Object.entries(JSON.parse(readFileSync(store, 'utf8'))).filter(([name, result]) => !(results[name]?.at >= result.at));
+  for (const [name, result] of found) results[name] = result;
+  return found.map(([name]) => name);
+}
 
 function save() {
+  absorb();
   mkdirSync(join(store, '..'), { recursive: true });
   writeFileSync(store + '.tmp', JSON.stringify(results, null, 2));
   renameSync(store + '.tmp', store);
+  storeStamp = statSync(store).mtimeMs;
 }
 
 function notify() { for (const response of listeners) response.write('data: change\n\n'); }
@@ -47,12 +64,17 @@ function watchWork() {
 
 function refresh() {
   const nowHead = git('rev-parse', 'HEAD');
-  const nowStamp = statSync(join(root, 'structure.json')).mtimeMs;
-  if (nowHead === head && nowStamp === tableStamp) return table && watchWork();
-  const next = JSON.parse(readFileSync(join(root, 'structure.json'), 'utf8'));
-  const problems = validateTable(next);
+  let next, problems;
+  try { next = readTable(root); problems = validateTable(next); } catch (error) { if (error.constructor !== Error) throw error; problems = [error.message]; }
+  const nowStamp = JSON.stringify(next ?? problems);
+  const measured = absorb().filter(name => table?.pieces[name] && checkOf(table.pieces[name]));
+  if (nowHead === head && nowStamp === tableStamp) {
+    for (const name of measured) judge(name);
+    if (measured.length) { notify(); runNext(); }
+    return table && watchWork();
+  }
   if (problems.length) { console.error(`structure.json is invalid; keeping the last view:\n${problems.join('\n')}`); tableStamp = nowStamp; return; }
-  [table, inventory, head, tableStamp] = [next, scan(root, next), nowHead, nowStamp];
+  [table, inventory, history, head, tableStamp] = [next, scan(root, next), historyOf(root), nowHead, nowStamp];
   for (const [name, row] of Object.entries(table.pieces)) if (checkOf(row)) results[name] ? judge(name) : enqueue(name);
   workStamp = undefined;
   watchWork();
@@ -79,7 +101,7 @@ function runNext() {
   running.add(name);
   notify();
   const at = Date.now(), commit = head;
-  const child = spawn('/bin/sh', ['-c', check.command], { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn('/bin/sh', ['-c', check.command], { cwd: root, env: checkEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let tail = '', timedOut = false;
   const keep = chunk => { tail = (tail + chunk).slice(-TAIL); };
   child.stdout.on('data', keep);
@@ -130,9 +152,10 @@ const server = createServer((request, response) => {
       return response.end(JSON.stringify({ error: error.message }));
     }
   }
-  if (url.pathname === '/api') {
+  const sheet = { '/roads': ask => roads(table, inventory, { piece: ask('piece') ?? undefined, history }), '/api': ask => api(table, inventory, ask('piece')), '/data': ask => data(table, inventory, ask('name')), '/inside': ask => inside(table, inventory, ask('piece'), { history, file: ask('file') ?? undefined }) }[url.pathname];
+  if (sheet) {
     try {
-      const body = JSON.stringify(api(table, inventory, url.searchParams.get('piece')));
+      const body = JSON.stringify(sheet(name => url.searchParams.get(name)));
       response.writeHead(200, { 'content-type': 'application/json' });
       return response.end(body);
     } catch (error) {
@@ -142,7 +165,7 @@ const server = createServer((request, response) => {
   }
   if (url.pathname === '/map') {
     response.writeHead(200, { 'content-type': 'application/json' });
-    return response.end(JSON.stringify({ repo: basename(root), head, ...map(table, inventory, { results, stale, running, work }) }));
+    return response.end(JSON.stringify({ repo: basename(root), head, ...map(table, inventory, { results, stale, running, work, history }) }));
   }
   if (url.pathname === '/proposals') {
     response.writeHead(200, { 'content-type': 'application/json' });

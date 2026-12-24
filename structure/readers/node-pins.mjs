@@ -2,6 +2,7 @@ import { posix as path } from 'node:path';
 import ts from 'typescript';
 import nodePlatform from './node-platform.json' with { type: 'json' };
 import { firstSentence, oneLine } from './says.mjs';
+import { nodeShapes } from './node-shapes.mjs';
 
 const typed = file => /\.(?:[cm]?ts|tsx)$/.test(file);
 const code = file => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(file);
@@ -33,10 +34,10 @@ function saysOf(declaration) {
 }
 
 // `doors` are the files a package's manifest exports. In a piece that has one, a function no door exports is `inner`.
-export function nodePins(texts, owner, folders, pieces, doors) {
+export function nodePins(texts, tree, owner, folders, pieces, doors) {
   const files = [...texts.keys()].filter(code);
   const pins = new Map(), definitions = new Map();
-  const trees = new Map(files.map(file => [file, ts.createSourceFile(file, texts.get(file), ts.ScriptTarget.Latest, true)]));
+  const trees = new Map(files.map(file => [file, tree(file)]));
   const readFile = file => texts.get(file) ?? (platformFile(file) ? ts.sys.readFile(file) : undefined);
   function target(file) {
     const stem = file.replace(/\.[cm]?js$/, '');
@@ -228,5 +229,5 @@ export function nodePins(texts, owner, folders, pieces, doors) {
     }
   }
   for (const [file, values] of pins) pins.set(file, [...new Map(values.map(pin => [JSON.stringify(pin), pin])).values()]);
-  return { pins, definitions };
+  return { pins, definitions, shapes: nodeShapes(program, checker, files, owner) };
 }

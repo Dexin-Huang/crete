@@ -1,6 +1,49 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 (2026-12-24)
+
+Upgrading: a project whose SQL touches another piece's tables must now say so in `tables` (`draft` fills it in).
+Crete's gate now refuses a change that adds a gap or drops a promise, unless the owner lands it.
+
+- `crete-workspace land` checks landings side by side, each on top of the one ahead in line, and moves main in order.
+- Two changes that touch different files of a part that only holds tests no longer count as changing the same part: `land`
+  merges them and the gate checks the result.
+- A folder may keep its own row, in `<folder>/part.json`, so agents in different parts no longer meet in one file.
+  Every command, Crete's gate and the view read `structure.json` with those rows joined in (`readTable`). `structure split`
+  moves every row of an existing table to its folder; a project that keeps one file needs no change.
+- `structure gaps` holds every file against the table and lists what does not fit, left-over
+  files among it, in the order to clean up, also for a project with no `structure.json` yet.
+  `check` prints the totals, agents read it as `crete_gaps`, and Crete's gate refuses a change
+  that adds any without the owner.
+- `crete_brief` gives agents the whole project on one short page, also with no `structure.json`:
+  what each part does, takes, gives, stores and uses, and which branch is changing it now.
+- Agents and the owner see where data is kept outside SQL: files, folders and the browser's
+  storage that code puts data in and takes it out of again (`scan`'s `stores()`, and `stores` in
+  `crete_brief`, `crete_map`, `crete_api` and `crete_page`), with the other parts that fill or
+  read each. The view draws such a part as one that keeps data.
+- A test titled `promise: <rule>` (in Rust, `// promise: <rule>` above it) states a rule its piece
+  must keep. `scan` returns them as `promises`, `crete_api` lists a station's and `crete_map`
+  counts them. Crete's gate refuses a change that drops or rewords one without the owner.
+- A piece whose SQL reads or writes another piece's database table now needs it in its row's
+  `tables` list: until it is there, `check` reports `table -> piece [name]`. `draft` fills the
+  list in and `draft --diff` reports entries no code uses. The drawing shows it as a `database` link.
+- `crete_roads` (and `GET /roads`) gives agents every connection between stations: the data that
+  passes, the code and database tables used, and a summary of how modular the project is.
+- `crete_map` gives the number of a station's `functions` instead of every signature (`pins`),
+  which made it too long to read on a large project; `crete_api` lists them.
+- The MCP server scans the code again only when a tracked file or the table changed.
+- Agents can see inside a station: `crete_inside` (and `GET /inside`) lists its files, how they
+  use each other and other stations, the largest functions, the database tables each touches and
+  how often each changed, all read from the code and git. `crete_map` gives each station's size.
+- The table can hold the approved shape of the project's data: the fields of each artifact's
+  type and of every type inside it (`shapes`), and the columns of each database table a piece
+  creates (`database`). `check` fails on any difference from the code, `structure record`
+  fills them in from it, and a proposal can plan one. Tables that hold none are checked as before.
+- In the view, following a piece of data shows its fields and whether they match the design; a
+  part that creates database tables shows them and is drawn as one that keeps data. Agents get
+  the same from the MCP tool `crete_data` and `crete_api`.
+- The view runs a check with the gate's plain environment instead of its own terminal's, and
+  takes in the results a landing stores while it runs.
 
 ## 1.4.1 (2026-12-21)
 

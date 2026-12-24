@@ -287,3 +287,26 @@ test('refusal names distinguish base and candidate commands for the same station
 	const results = derived.value.checks.map(check => ({ name: check.name, result: check.station === 'a-guard' ? 'failed' : 'passed', detail: 'exit 1' }));
 	assert.equal(decide(derived.value, results).reason, `required checks did not pass: a-guard (${guards[0].name}) exit 1; a-guard (${guards[1].name}) exit 1`);
 });
+
+test("promise: a folder's own row is the owner's to change, and its checks run from the landing that brings it", async t => {
+	const state = governed(t);
+	const hash = join(state.root, "operator-hash");
+	writeFileSync(hash, hashToken("token"));
+	const gate = await open(t, state, { operatorTokenHashFile: hash });
+	const row = { name: "c", kind: "runtime", check: { command: "test -f c/value && echo c-own" } };
+	const candidate = commit(state, state.base, { "c/part.json": JSON.stringify(row), "c/value": "c" });
+	assert.match(gate.submit(proposal(state, { candidate })).decision.reason, /changes c\/part\.json; this changes the rules/);
+	assert.equal(gate.submitRuleChange(proposal(state, { n: 2, candidate }), "token").state, "received");
+	await gate.run();
+	assert.equal(gate.reply("proposal-2").state, "landed");
+	assert.ok(gate.results("proposal-2").some(r => r.output.trim() === "c-own"));
+
+	const removed = commit(state, candidate, { "c/part.json": null });
+	assert.match(gate.submit(proposal(state, { n: 3, base: candidate, candidate: removed })).decision.reason, /this changes the rules/);
+	const twice = commit(state, candidate, { "d/part.json": JSON.stringify(row) });
+	gate.submitRuleChange(proposal(state, { n: 4, base: candidate, candidate: twice }), "token");
+	await gate.run();
+	assert.equal(gate.reply("proposal-4").state, "rejected");
+	assert.match(gate.reply("proposal-4").decision.reason, /d\/part\.json: c already has a row/);
+	assert.equal(readMain(state), candidate);
+});

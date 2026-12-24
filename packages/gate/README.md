@@ -119,6 +119,8 @@ Every move is checked with the protocol's `checkMove` against the state read ins
 
 **One live owner.** The owner holds an exclusive SQLite transaction on `gate.lock`, an operating-system lock that the kernel releases when the process dies, SIGKILL included. There is no pid file. A second owner in the same process is refused too. A second process gets `LedgerBusy` (CLI exit 3, code `busy`). `readDecision` and `gate decision` only read, so they work while another process owns the ledger.
 
+**Or many, one proposal each.** `Gate.open({ owns: proposalId, beforeLanding })` shares the ledger: it holds a read transaction on `gate.lock`, which keeps a whole-ledger owner out and other sharers in, and its own exclusive lock at `owners/<proposalId>`. It looks at that proposal only. `beforeLanding` is awaited once the checks passed, before `main` is read again. On opening, it takes the lock of each proposal whose owner died, cleans up its checks and records it `stale`; a live owner's lock cannot be taken. `crete-workspace land` uses this to check landings side by side. A proposal left `received` by `gate submit` has no live owner, so do not mix that with sharing one ledger.
+
 ## The machine
 
 1. **`submit`** validates the message, then records `received` in one transaction. Then it screens the proposal in this order:
@@ -130,6 +132,8 @@ Every move is checked with the protocol's `checkMove` against the state read ins
    - another rulebook version: `stale`;
    - candidate not descended from the base (not a fast-forward): `rejected`;
    - the candidate changes the rulebook or a protected path, and the proposal did not come through `submitRuleChange`: `rejected`;
+   - the candidate drops or rewords a promise (a test titled `promise: <rule>`), and the proposal did not come through `submitRuleChange`: `rejected`. A promise that moves to another changed file is kept, and a gate-built revert may undo the promises of what it reverts. The gate does not judge a promise's test: `promiseChanges` tells which ones a change rewrote, and `land` prints them;
+   - the rulebook has `structureChecks` and the candidate has more gaps of some kind than its base (`structure gaps`: a file that belongs to nothing, code no reader reads, a load the checker cannot follow, ...), and the proposal did not come through `submitRuleChange`: `rejected`, naming them. A gap that moved is not a new one, and a gate-built revert may bring back what its landing closed. Both commits are read from their own checkouts and never run;
    - a rule change whose new rulebook is invalid or does not raise the version: `rejected`.
 
    A repeated proposal id with the same content, through the same entry, returns the recorded state or decision and checks nothing again. Different content, or the other entry, is refused (`conflict`).

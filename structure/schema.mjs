@@ -2,7 +2,7 @@ import { pieceFolder } from './folders.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const portable = value => typeof value === 'string' && value.length > 0 && !value.startsWith('/') && !/^[A-Za-z]:/.test(value) && !/[\\\0\r\n]/.test(value) && !value.split('/').includes('..');
-const KINDS = ['import', 'launch', 'external', 'external-program', 'computed', 'invalid', 'unowned-import', 'unowned-launch', 'untracked', 'relative-import', 'package-subpath'];
+const KINDS = ['import', 'launch', 'external', 'external-program', 'computed', 'invalid', 'unowned-import', 'unowned-launch', 'untracked', 'relative-import', 'package-subpath', 'table'];
 
 const CHECK_KINDS = ['check', 'harness', 'verification'];
 export const isCheck = row => CHECK_KINDS.includes(row.kind);
@@ -43,20 +43,27 @@ export function validateTable(table) {
   }
   if (!object(table) || !Number.isSafeInteger(table.version) || table.version <= 0) return ['version: expected a positive integer schema major (v1 accepts only 1)'];
   if (table.version !== 1) return [`version: unsupported schema major ${table.version}; v1 accepts only 1 (no published version 0)`];
-  record(table, 'table', ['version', 'pieceRoots', 'testPaths', 'contractRoots', 'artifacts', 'inputs', 'deliverables', 'pieces', 'exceptions', 'launchFiles']);
+  record(table, 'table', ['version', 'pieceRoots', 'testPaths', 'contractRoots', 'artifacts', 'inputs', 'deliverables', 'pieces', 'exceptions', 'launchFiles', 'shapes']);
+  function shapes(value, at) {
+    if (record(value, at)) for (const [name, fields] of Object.entries(value)) if (record(fields, `${at}.${name}`)) {
+      for (const [field, type] of Object.entries(fields)) if (typeof type !== 'string') bad(`${at}.${name}.${field}`, 'expected the field\'s type as text');
+    }
+  }
+  if ('shapes' in table) shapes(table.shapes, 'shapes');
   if ('launchFiles' in table) list(table.launchFiles, 'launchFiles', { paths: true });
   for (const key of ['pieceRoots', 'testPaths', 'contractRoots']) list(table[key], key, { paths: true, nonempty: key === 'contractRoots' });
   for (const key of ['inputs', 'deliverables']) list(table[key], key, { unique: true, noun: 'artifact' });
   if (record(table.artifacts, 'artifacts')) for (const [name, artifact] of Object.entries(table.artifacts)) {
     if (!/^[a-z][a-z0-9-]*$/.test(name)) bad(name, 'invalid artifact name');
-    if (!record(artifact, name, ['meaning', 'contract', 'kind'])) continue;
+    if (!record(artifact, name, ['meaning', 'contract', 'kind', 'type'])) continue;
     if (typeof artifact.meaning !== 'string' || !artifact.meaning.trim() || /[\r\n]/.test(artifact.meaning)) bad(name, 'artifact needs a one-line meaning');
     if (!portable(artifact.contract)) bad(name, 'contract must name an existing file under contractRoots (portable repository path required)');
+    if ('type' in artifact) string(artifact.type, `${name}.type`);
     if ('kind' in artifact && artifact.kind !== 'verdict') bad(name, `unknown artifact kind ${artifact.kind}`);
   }
   if (record(table.pieces, 'pieces')) for (const [name, row] of Object.entries(table.pieces)) {
     string(name, 'piece name');
-    if (!record(row, name, ['paths', 'kind', 'does', 'pure', 'consumes', 'produces', 'imports', 'launches', 'external', 'testPaths', 'testOnly', 'node', 'guards', 'command', 'safe', 'check', 'readers', 'meta', 'dynamic'])) continue;
+    if (!record(row, name, ['paths', 'kind', 'does', 'pure', 'consumes', 'produces', 'imports', 'launches', 'external', 'testPaths', 'testOnly', 'node', 'guards', 'command', 'safe', 'check', 'readers', 'meta', 'dynamic', 'database', 'tables'])) continue;
     if ('does' in row && (typeof row.does !== 'string' || !row.does.trim() || /[\r\n]/.test(row.does))) bad(`${name}.does`, 'expected one line saying what the block turns its inputs into');
     if ('pure' in row) {
       boolean(row.pure, `${name}.pure`);
@@ -93,6 +100,8 @@ export function validateTable(table) {
         if ('safe' in row.check) boolean(row.check.safe, `${name}.check.safe`);
       }
     }
+    if ('database' in row) shapes(row.database, `${name}.database`);
+    if ('tables' in row) list(row.tables, `${name}.tables`, { unique: true, noun: 'table' });
     if ('meta' in row) record(row.meta, `${name}.meta`);
     if (!('node' in row) || !record(row.node, `${name}.node`, ['names', 'builtins', 'noNestedModules', 'exactPackageImports', 'noCrossPieceRelativeImports', 'lexicalLoads', 'forbiddenText', 'manifest'])) continue;
     const node = row.node;

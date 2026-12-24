@@ -57,6 +57,10 @@ rectangle, a folder a frame.
 
 ## One chip's API
 
+`GET /data?name=NAME`, and `crete_data` over MCP, return one piece of data: the artifact's `meaning`, `from` and `to`, its `type`, and
+the `shapes` of that type and every type inside it, each `approved`, `differs` or `not approved yet` with its fields. An
+artifact whose `type` the table does not name has no shapes.
+
 `GET /api?piece=NAME`, and `crete_api` over MCP, return one piece's data sheet read from its code: `name`, `folder`,
 `kind`, `does`, the artifacts it `consumes` and `produces`, `functions` (what other pieces can call: `fn`,
 `signature`, `says`, the named types it `takes` and `gives`, its `file`) and `inner`, the functions only its own files
@@ -77,17 +81,44 @@ node structure/view/mcp.mjs [ROOT] --print crete_page --folder packages
 ```
 
 The map lists `artifacts`, `inputs`, `deliverables`, the checker's `problems`, and `stations`: for each piece its
-`name`, `folder`, `kind` (as for a box, or `check`), `does`, `pure`, the artifacts it `consumes` and `produces`, the
-pieces it `uses` and `launches`, the outside `libraries` and `programs` it uses at runtime, a check's `guards` and
+`name`, `folder`, `kind` (as for a box, or `check`), `does`, `pure`, the artifacts it `consumes` and `produces`, its
+`size` (source `files` and `lines`, `testLines`, and the `commits` that changed its source), the pieces it `uses` and `launches`, the outside `libraries` and `programs` it uses at runtime, a check's `guards` and
 `command`, its `checks` (itself when it is a check or declares its own, and every check guarding it) with their last
-`result`, `at` and `stale`, a `status` as for a box, its `work` and `pins`, `unseen` when it declares computed loads,
+`result`, `at` and `stale`, a `status` as for a box, its `work`, how many `functions` other stations can call (`crete_api`
+lists them), `unseen` when it declares computed loads,
 and `excused` when a dead-station exception covers it. `wires` lists every declared producer-to-consumer wire with
 whether the code confirms it.
 
-The MCP tools are `crete_map`, `crete_api` (`piece`), `crete_page` (`folder`, `proposal` to lay a plan over it, and `expand`), `crete_proposals`,
+The MCP tools are `crete_map`, `crete_roads` (`piece`, optional), `crete_api` (`piece`), `crete_inside` (`piece`, and `file`), `crete_data` (`name`, an artifact or a type), `crete_page` (`folder`, `proposal` to lay a plan over it, and `expand`), `crete_proposals`,
 `crete_work`, `crete_check` (the checker's findings) and `crete_diff` (what `structure draft --diff` prints). Each call
-reads the table, the code and the stored results afresh. Nothing here changes the repository: code changes go through
+reads the table and the stored results afresh, and scans the code again when a tracked file or the table changed. Nothing here changes the repository: code changes go through
 the gate and table changes need the owner.
+
+## Roads
+
+`GET /roads[?piece=NAME]`, and `crete_roads` over MCP, return how the stations connect, checks and `testOnly` pieces
+apart. Each of the `roads` is a pair of stations (`between`) with the `data` the table says passes between them, each
+`confirmed` or not by the code, and how the code of one `uses` the other: the number of `files` that import, launch or
+query it (their names when `piece` is given), whether it `launches` it, and the `tables` of its database it touches and
+how. `parts` gives each station's lines, what it `uses` and what it is `usedBy`. `shape` sums up the whole map: `parts`,
+`roads`, the `largest` station and its share of the code, roads the code uses with no data named on them (`unnamed`),
+data declared between stations whose code never meets (`unused`: it may pass through a file or a third station), and
+`loops`, groups of stations that each depend on all the others.
+
+## Inside a station
+
+`GET /inside?piece=NAME[&file=FILE]`, and `crete_inside` over MCP, return what one station looks like inside. All of it
+is read from the code and git and none is declared, so it is true however the code is arranged: `size`, `unread` (files
+no reader sees into) and `files`, largest first. Each file has its `lines`, the `commits` that changed it and when the
+`last` one was; the station's own files it `uses` and is `usedBy`; the other stations it uses (`parts`) and those whose
+code imports it (`usedByParts`); its `libraries` and `programs`; and its `tables`, each with `how` its SQL touches it
+(`creates`, `alters`, `writes`, `reads`) and `part` when another station creates it, which is a dependency the map does
+not show. `declares` lists its largest five functions, methods, classes and multi-line values with their `line`,
+`lines` and tables; with `file`, all of them (`declared` is how many there are).
+
+Tests are counted in `testLines` and not listed. SQL is seen when one string holds the whole statement; a table named
+by a computed value is not. In Rust, a file uses another when its code names an item of it, and a path inside a macro's
+arguments is not seen. Commits are counted under a file's present name.
 
 ## Work under way
 
@@ -123,7 +154,8 @@ the proposals in the side panel. Turning a proposal into the table is the owner'
 Running a check runs the repository's own code, so the server runs none unless it was started with `--run-checks`;
 without it, pages show stored results only and every other check as not measured. The MCP server never runs a check.
 With `--run-checks`, the server runs a check's `command` only when its table row declares `safe: true`, one at a time,
-from the repository root, with a 30-minute limit. A piece's own check is measured the same way, by its
+from the repository root, with a 30-minute limit and, like the gate, only `PATH`, `HOME`, `TMPDIR`, `LANG` and the Rust
+folders of the environment it was started in. A piece's own check is measured the same way, by its
 `check.command` when `check.safe` is true, and its result is kept under the piece's name. It runs every safe check
 with no result, and reruns one when its result becomes stale.
 A result is stale when the command changed, or when a commit since the result changed a file owned by the check or
@@ -132,7 +164,8 @@ unmeasured. A failed result is not retried until it becomes stale.
 
 Each result records `command`, `result` (`passed`, `failed` or `timeout`), `exitCode`, `at` (start, ms), `durationMs`,
 `head` (the commit checked out when it started) and the last 8000 characters of output. Results are kept in
-`<git common dir>/crete/checks.json`. A check runs on the working tree, so uncommitted edits present when it started
+`<git common dir>/crete/checks.json`. A landing writes the results of the checks its gate ran there
+too, and a running view takes them in: the later result of a check counts. A check runs on the working tree, so uncommitted edits present when it started
 are part of what it measured.
 
 The page needs network access to load Excalidraw, React and ELK from esm.sh.

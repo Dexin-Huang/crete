@@ -64,8 +64,8 @@ export function view(table, inventory, { level = 1, focus, depth = 1, neighbours
     for (const [from] of producers) for (const [to] of consumers) if (touches(from, to)) edge(place.get(from), place.get(to), artifact);
   }
   for (const { from, target, kind } of inventory.edges) {
-    if (touches(from, target) && ['import', 'relative-import', 'package-subpath', 'launch'].includes(kind)) {
-      edge(place.get(from), place.get(target), kind === 'launch' ? 'launch' : 'import');
+    if (touches(from, target) && ['import', 'relative-import', 'package-subpath', 'launch', 'table'].includes(kind)) {
+      edge(place.get(from), place.get(target), kind === 'launch' ? 'launch' : kind === 'table' ? 'database' : 'import');
     }
   }
   for (const [name, row] of pieces) {

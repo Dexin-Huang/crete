@@ -288,10 +288,32 @@ test('the view server runs only checks the table marks safe and keeps their resu
     { method: 'tools/list' }, { method: 'tools/call', params: { name: 'crete_map' } }, { method: 'no/such' },
   ]);
   assert.equal(replies[0].result.serverInfo.name, 'crete');
-  assert.deepEqual(replies[2].result.tools.map(tool => tool.name), ['crete_map', 'crete_page', 'crete_api', 'crete_proposals', 'crete_work', 'crete_check', 'crete_diff']);
+  assert.deepEqual(replies[2].result.tools.map(tool => tool.name), ['crete_brief', 'crete_map', 'crete_page', 'crete_roads', 'crete_api', 'crete_inside', 'crete_data', 'crete_proposals', 'crete_work', 'crete_check', 'crete_gaps', 'crete_diff']);
   const stations = Object.fromEntries(JSON.parse(replies[3].result.content[0].text).stations.map(station => [station.name, station]));
   assert.deepEqual([stations.a.status, stations.a.checks[0].result, stations.b.status], ['failed', 'failed', 'unmeasured']);
   assert.deepEqual(stations.a.produces, ['middle']);
   assert.equal(replies[4].error.code, -32601);
   assert.equal(1 in replies, false);
+});
+
+test('a check runs without the terminal\'s environment, and a later result stored by a landing replaces the view\'s own', async t => {
+  const { dir, table } = world(t, { unit: { guards: ['a'], command: 'test -z "$COLORTERM$CRETE_ODD" && exit 3; exit 4', safe: true } });
+  writeFileSync(join(dir, 'structure.json'), JSON.stringify(table));
+  for (const args of [['add', '--', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']]) assert.equal(spawnSync('git', ['-C', dir, ...args]).status, 0);
+  process.env.CRETE_ODD = 'x';
+  t.after(() => { delete process.env.CRETE_ODD; });
+  const address = await serve(t, dir, ['--run-checks']), store = join(dir, '.git', 'crete', 'checks.json');
+  const shown = async wanted => {
+    for (let tries = 0; tries < 100; tries++) {
+      const a = (await (await fetch(`${address}page?folder=packages`)).json()).boxes.find(box => box.folder === 'packages/a');
+      if (a.checks[0].result === wanted && !a.checks[0].running) return a;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail(`the view never showed ${wanted}`);
+  };
+  await shown('failed');
+  const stored = JSON.parse(readFileSync(store, 'utf8'));
+  assert.equal(stored.unit.exitCode, 3);
+  writeFileSync(store, JSON.stringify({ unit: { ...stored.unit, result: 'passed', exitCode: 0, at: Date.now() } }));
+  assert.equal((await shown('passed')).status, 'passed');
 });

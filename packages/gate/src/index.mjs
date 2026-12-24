@@ -2,9 +2,9 @@
 export { attemptKey, MARKER_PREFIX, markedProcesses } from "./checks.mjs";
 export { rollbackDrill } from "./drill.mjs";
 export { Gate, GateError, hashToken, MAIN, readDecision, resumeGate, STOP_FILE, stopGate, stopReason } from "./gate.mjs";
-export { decide, findMarker, protectedChanges, testGuard } from "./guards.mjs";
+export { decide, findMarker, gapChanges, promiseChanges, protectedChanges, testGuard } from "./guards.mjs";
 export { LEDGER_FILE } from "./ledger.mjs";
-export { LedgerBusy } from "./lock.mjs";
+export { LedgerBusy, lockLedger } from "./lock.mjs";
 export { DEFAULT_DEFINITIONS, DEFAULT_MARKERS, DEFAULT_RAN_NOTHING, globToRegExp, parseRulebook, RULEBOOK_PATH, requiredChecks, TESTS_CHECK } from "./rulebook.mjs";
 export { serve } from "./serve.mjs";
-export { deriveStructureChecks, touchedPieces } from "./structure.mjs";
+export { deriveStructureChecks, tableAt, touchedPieces } from "./structure.mjs";

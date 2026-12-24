@@ -17,7 +17,15 @@ function blanked(text, at) {
   return text.slice(0, from) + ' '.repeat(form[1].length) + text.slice(from + form[1].length);
 }
 
+// One scan reads each source several times: its tree is kept until the next scan starts.
+let trees = new Map();
+export const forgetTrees = () => { trees = new Map(); };
 export function parseRust(text) {
+  if (!trees.has(text)) trees.set(text, parsed(text));
+  return trees.get(text);
+}
+
+function parsed(text) {
   const original = parser.parse(text);
   let tree = original;
   for (let at = firstError(tree); at !== undefined; at = firstError(tree)) {
@@ -26,4 +34,16 @@ export function parseRust(text) {
     tree = parser.parse(text);
   }
   return tree;
+}
+
+// The value of every string literal in a source.
+export const rustStrings = text => rustLiterals(text).map(item => item.text);
+export function rustLiterals(text) {
+  const out = [];
+  parseRust(text).iterate({ enter(node) {
+    const raw = text.slice(node.from, node.to);
+    if (node.name === 'RawString') out.push({ text: raw.replace(/^b?r#*"|"#*$/g, ''), at: node.from });
+    else if (node.name === 'String') out.push({ text: raw.replace(/^b?"|"$/g, '').replace(/\\\n\s*/g, '').replace(/\\n/g, '\n').replace(/\\(["\\])/g, '$1'), at: node.from });
+  } });
+  return out;
 }

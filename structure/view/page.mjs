@@ -10,7 +10,7 @@ import ELK from 'https://esm.sh/elkjs@0.9.3/lib/elk.bundled.js';
 const elk = new ELK();
 const $ = id => document.getElementById(id);
 const detail = $('detail');
-let api, data, placed, layoutKey, traced, picked, sheet;
+let api, data, placed, layoutKey, traced, picked, sheet, typed;
 
 // Fill = measured checks, in Excalidraw's own palette. Ink is the whiteboard's.
 const INK = '#1e1e1e', GREY = '#868e96', TRACE = '#e8590c', PICK = '#1971c2', WORK = '#9c36b5', PLAN = '#0c8599', GONE = '#e03131';
@@ -21,7 +21,7 @@ const KIND = {
 };
 const FIT = { fitToViewport: true, viewportZoomFactor: 0.88, maxZoom: 1, animate: false };
 const FONT = 5, SIZE = 20, SMALL = 18, CHAR = 0.56, BOX = 250, ROW = 36, SHOWN = 8;
-const codeLabel = label => label === 'import' || label === 'launch';
+const codeLabel = label => ['import', 'launch', 'database'].includes(label);
 const unique = list => [...new Set(list)];
 const param = name => new URLSearchParams(location.search).get(name);
 const folderParam = () => param('folder') ?? '.';
@@ -30,6 +30,7 @@ const unfolded = () => (param('open') ?? '').split(',').filter(Boolean);
 const groupId = folder => 'group:' + folder;
 const leaf = folder => folder.split('/').at(-1);
 const textWidth = (text, size) => text.length * size * CHAR;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const short = names => names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', ');
 
 function ago(time) {
@@ -67,6 +68,8 @@ function words(box) {
   const mark = box.proposed ? ['(proposed)'] : box.removed ? ['(to be removed)'] : [];
   if (box.kind === 'check') return [...wrap(title(box), SMALL, BOX * 0.55), ...mark].join('\n');
   if (box.outside || box.kind === 'module') return [title(box), ...mark].join('\n');
+  const kept = [box.database && plural(box.database.length, 'table'), box.stores && plural(box.stores.length, 'store')].filter(Boolean).join(', ');
+  if (kept) return [title(box), ...wrap(box.does ?? '', SMALL, BOX - 30), `keeps ${kept}`, ...mark].join('\n');
   return [title(box), ...wrap(box.does ?? '(what it does: not written yet)', SMALL, BOX - 30), ...mark].join('\n');
 }
 
@@ -293,6 +296,56 @@ function checkLine(check) {
   return `${check.name}: ${check.running ? 'checking now' : check.safe ? 'waiting' : 'not run here (may cost or need setup)'}`;
 }
 
+// Fields, one a row: the name, then its type. Against an approved copy, a field that differs says how.
+function fields(parent, { fields: rows, state }) {
+  const grid = append(parent, 'div');
+  grid.className = 'fields';
+  for (const field of rows) {
+    const row = append(grid, 'code');
+    append(row, 'b', field.name);
+    if (field.type) row.append(' ' + field.type);
+    if (field.state === undefined || field.state === 'match') continue;
+    row.className = 'off';
+    append(row, 'em', field.state === 'changed' ? `the design says: ${field.approved || 'nothing'}` : field.state === 'only in the code' ? 'not in the design' : 'in the design, not in the code');
+  }
+  if (!rows.length) append(grid, 'code', 'no fields');
+}
+const VERDICT = { approved: ['ok', '✓ matches the design'], differs: ['off', '✗ differs from the design'], 'not approved yet': ['', 'read from the code; not in the design yet'] };
+function verdict(parent, state) {
+  const [name, text] = VERDICT[state];
+  append(parent, 'p', text).className = 'verdict ' + name;
+}
+const lastName = type => type.split('::').at(-1);
+
+// What a piece of data holds: the panel of a followed wire, input or output, and of a type picked in an API.
+const dataSheets = new Map();
+function dataPanel(name) {
+  const key = data.head + name;
+  if (!dataSheets.has(key)) {
+    const node = document.createElement('div');
+    dataSheets.set(key, node);
+    fetch(`/data?${new URLSearchParams({ name })}`).then(response => response.json()).then(found => {
+      append(node, 'small', found.meaning === undefined ? 'data type' : 'data');
+      append(node, 'h2', found.meaning === undefined ? lastName(name) : name);
+      append(append(node, 'section'), 'button', '‹ Back').onclick = () => { if (typed) typed = null; else traced = null; paint(); };
+      if (found.error) return append(node, 'p', 'not in the code yet');
+      if (found.meaning) append(node, 'p', found.meaning);
+      if (found.from) append(node, 'p', `From ${found.from.join(', ') || 'outside'} to ${found.to.join(', ') || 'outside'}.`);
+      if (!found.shapes.length) append(node, 'p', `Its shape is not stated: the design does not say which type of the code it is. It is described in ${found.contract}.`);
+      found.shapes.forEach((shape, i) => {
+        if (i === 1) append(node, 'h3', 'The types inside it');
+        const part = i ? append(node, 'details') : append(node, 'div');
+        if (i) append(part, 'summary', lastName(shape.name) + (shape.state === 'differs' ? '  ✗ differs' : ''));
+        else append(part, 'h3', `Its fields: ${lastName(shape.name)}`);
+        verdict(part, shape.state);
+        fields(part, shape);
+        if (shape.file) append(part, 'small', shape.file).className = 'file';
+      });
+    });
+  }
+  detail.append(dataSheets.get(key));
+}
+
 // A piece's API: the functions other pieces can call, by the module or type they belong to, then those only its own
 // files use. Built once per piece and commit, so what was typed in its search stays while the page refreshes.
 const sheets = new Map();
@@ -309,6 +362,11 @@ function functions(parent, pins) {
       append(call, 'b', pin.fn.split('::').at(-1));
       call.append(pin.signature);
       if (pin.says) append(row, 'p', pin.says);
+      const types = unique([...pin.takes, ...pin.gives]).filter(type => !type.startsWith('builtin:') && !type.startsWith('std::') && type.includes('::'));
+      if (types.length) {
+        const chips = append(row, 'section');
+        for (const type of types) append(chips, 'button', lastName(type)).onclick = () => { typed = type; paint(); };
+      }
     }
   }
 }
@@ -321,8 +379,19 @@ function apiOf(piece) {
   append(node, 'h3', 'API');
   fetch(`/api?${new URLSearchParams({ piece })}`).then(response => response.json()).then(found => {
     if (found.error) return append(node, 'p', 'not in the code yet');
-    const { functions: open, inner } = found;
-    node.firstChild.textContent = `API: what others can call (${open.length})`;
+    const { functions: open, inner, database } = found;
+    if (database) {
+      const tables = document.createElement('div');
+      node.prepend(tables);
+      append(tables, 'h3', `Database: ${database.length} ${database.length === 1 ? 'table' : 'tables'}`);
+      for (const item of database) {
+        const part = append(tables, 'details');
+        append(part, 'summary', `${item.name} (${item.fields.length})${item.state === 'differs' ? '  ✗ differs' : ''}`);
+        verdict(part, item.state);
+        fields(part, item);
+      }
+    }
+    [...node.children].findLast(item => item.tagName === 'H3').textContent = `API: what others can call (${open.length})`;
     if (!open.length) append(node, 'p', 'No function other code can call. It is used by running it or through its files.');
     if (open.length + inner.length > 8) {
       const search = append(node, 'input');
@@ -353,7 +422,7 @@ function partPanel(box) {
 }
 
 const MARK = { true: '✓', false: '○' };
-const itemLine = item => `${MARK[item.built]} ${item.kind === 'link' ? `${item.from} → ${item.to}: code links them` : item.kind === 'removal' ? `remove ${item.name}: ${item.built ? 'its files are gone' : `${item.files} files left`}` : `new part ${item.name}: ${item.built ? `${item.files} files` : 'no files yet'}`}`;
+const itemLine = item => `${MARK[item.built]} ${item.kind === 'shape' ? `${item.name}: ${item.built ? 'the code has it as planned' : 'the code does not have it as planned yet'}` : item.kind === 'link' ? `${item.from} → ${item.to}: code links them` : item.kind === 'removal' ? `remove ${item.name}: ${item.built ? 'its files are gone' : `${item.files} files left`}` : `new part ${item.name}: ${item.built ? `${item.files} files` : 'no files yet'}`}`;
 
 // The proposal laid over the page: its hypothesis, each item built or not, the checks that decide if it worked.
 function plan() {
@@ -364,7 +433,7 @@ function plan() {
   if (proposal.why) append(detail, 'p', proposal.why);
   append(detail, 'button', 'Hide this proposal').onclick = () => show(null);
   append(detail, 'h3', 'Built so far (measured from the code)');
-  if (!proposal.items.length) append(detail, 'p', 'nothing to build');
+  if (!proposal.items.length) append(detail, 'p', 'the design already holds all of it');
   for (const item of proposal.items) append(detail, 'p', itemLine(item));
   append(detail, 'h3', 'Did it work? (its checks)');
   if (!proposal.checks.length) append(detail, 'p', 'it names no check, so only "built" can be measured');
@@ -395,7 +464,7 @@ function key() {
     ]],
     ['Shape: what it is', [
       [rect('#fff'), 'a part: one piece of code'],
-      [svg(`<ellipse cx="17" cy="9" rx="14" ry="6.5" fill="#fff" stroke="${INK}" stroke-width="1.5"/>`), 'a part that keeps data (uses a database)'],
+      [svg(`<ellipse cx="17" cy="9" rx="14" ry="6.5" fill="#fff" stroke="${INK}" stroke-width="1.5"/>`), 'a part that keeps data: a database, files or browser storage'],
       [svg(`<path d="M17 1.5 31 9 17 16.5 3 9Z" fill="#fff" stroke="${INK}" stroke-width="1.5"/>`), 'a check'],
       [svg(`<rect x="2" y="1.5" width="30" height="15" rx="2" fill="#f8f9fa" stroke="${GREY}" stroke-width="1.5"/><rect x="6" y="6" width="9" height="6" fill="#fff" stroke="${INK}"/><rect x="19" y="6" width="9" height="6" fill="#fff" stroke="${INK}"/>`), 'a folder: double-click to unfold it here'],
       [pill('#1971c2'), 'data coming in from outside'], [pill('#2f9e44'), 'data delivered to the outside'],
@@ -434,6 +503,7 @@ function folderPanel(box) {
 // The side panel: how to read the page, or the picked box's measured details.
 function inspect() {
   detail.replaceChildren();
+  if (typed || traced) return dataPanel(typed ?? traced);
   const node = picked && placed.nodes.get(picked);
   if (node?.group) return folderPanel(node.group);
   const box = node?.box;
@@ -441,7 +511,7 @@ function inspect() {
   if (!box) {
     append(detail, 'small', placed.down ? 'read top to bottom' : 'read left to right');
     append(detail, 'h2', data.folder === '.' ? data.repo : data.folder.split('/').at(-1));
-    append(detail, 'p', 'Each box is a chip: a folder of the code. Data comes in (blue), flows along the arrows, and goes out (green). Click a chip, or a part listed in one, to see its API: what other code can call on it. Click an input, output or arrow label to follow that data. Click empty space to clear.');
+    append(detail, 'p', 'Each box is a chip: a folder of the code. Data comes in (blue), flows along the arrows, and goes out (green). Click a chip, or a part listed in one, to see its API: what other code can call on it. Click an input, output or arrow label to follow that data and see its fields. Click empty space to clear.');
     append(detail, 'p', 'Double-click a folder to unfold it here; double-click its frame to fold it again.');
     if (data.everyone.length) { append(detail, 'h3', 'Every box here reads'); buttons(data.everyone); }
     proposalsList();
@@ -462,6 +532,17 @@ function inspect() {
   append(detail, 'h3', 'Takes in'); buttons(named('to'));
   append(detail, 'h3', 'Gives out'); buttons(named('from'));
   if (box.outside) return;
+  if (box.stores) append(detail, 'h3', 'Keeps, outside its database');
+  for (const { name, filledBy, readBy } of box.stores ?? []) {
+    const line = append(detail, 'p');
+    append(line, 'b', name);
+    line.append((filledBy.length ? ` · also filled by ${filledBy.join(', ')}` : '') + (readBy.length ? ` · read by ${readBy.join(', ')}` : ''));
+  }
+  if (box.work.length) append(detail, 'h3', 'Being worked on');
+  for (const entry of box.work) {
+    const gate = entry.gate ? ` · gate: ${entry.gate.state}${entry.gate.reason ? ` (${entry.gate.reason})` : ''}` : '';
+    append(detail, 'p', `${workLine(entry)} · ${entry.files.length} ${entry.files.length === 1 ? 'file' : 'files'} · changed ${ago(entry.at)}${gate}`);
+  }
   if (box.piece) detail.append(apiOf(box.piece));
   if (box.kind === 'module') {
     append(detail, 'h3', `Parts inside (${box.parts.length}): click one for its API`);
@@ -476,11 +557,6 @@ function inspect() {
   append(detail, 'h3', 'Checks');
   if (!box.checks.length) append(detail, 'p', 'nothing checks this');
   for (const check of box.checks) append(detail, 'p', checkLine(check));
-  if (box.work.length) append(detail, 'h3', 'Being worked on');
-  for (const entry of box.work) {
-    const gate = entry.gate ? ` · gate: ${entry.gate.state}${entry.gate.reason ? ` (${entry.gate.reason})` : ''}` : '';
-    append(detail, 'p', `${workLine(entry)} · ${entry.files.length} ${entry.files.length === 1 ? 'file' : 'files'} · changed ${ago(entry.at)}${gate}`);
-  }
   if (box.rust) { append(detail, 'h3', 'Purity'); append(detail, 'p', `${box.pure} of ${box.rust} Rust ${box.rust === 1 ? 'block' : 'blocks'} proven pure`); }
   const wires = side => data.arrows.filter(arrow => arrow[side] === box.folder).flatMap(arrow => arrow.labels.filter(label => !codeLabel(label)).map(label => `${label} ${side === 'to' ? 'from' : 'to'} ${arrow[side === 'to' ? 'from' : 'to'].split('/').at(-1)}: ${arrow.confirmed.includes(label) ? 'confirmed by the code' : 'declared only'}`));
   list('Data links', [...wires('to'), ...wires('from')]);
@@ -580,6 +656,7 @@ function click(event) {
     traced = null;
   }
   else traced = picked = null;
+  typed = null;
   paint();
 }
 

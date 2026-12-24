@@ -20,6 +20,7 @@ import { DatabaseSync } from "node:sqlite";
 import { canonicalJson, checkMove, isFinal, proposal as machine, validateDecision } from "@crete/protocol";
 
 export const LEDGER_FILE = "gate.sqlite";
+const WRITE_TIMEOUT_MS = 30_000;
 const SCHEMA_VERSION = "2";
 
 const SCHEMA = `
@@ -116,7 +117,8 @@ export class Ledger {
 	 * @param {() => number} now
 	 */
 	static open(dir, now) {
-		const db = new DatabaseSync(join(dir, LEDGER_FILE));
+		// Landings that share the ledger write in turn; a write waits for another's transaction.
+		const db = new DatabaseSync(join(dir, LEDGER_FILE), { timeout: WRITE_TIMEOUT_MS });
 		try {
 			db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
 			db.exec(SCHEMA);

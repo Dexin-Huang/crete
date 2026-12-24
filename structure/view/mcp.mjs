@@ -1,29 +1,42 @@
 #!/usr/bin/env node
 // The map for agents over MCP (stdio): `node structure/view/mcp.mjs [ROOT]`. Every call reads the table, the code and
-// the stored check results afresh, so an agent always sees the repository as it is now. It only reads: changing the
-// code goes through the gate, and changing the table needs the owner. Without MCP, `--print TOOL [--folder FOLDER] [--piece PIECE]` runs one
+// the stored check results as they are now; the code is scanned again only when a tracked file or the table changed. It only reads: changing the
+// code goes through the gate, and changing the table needs the owner. Without MCP, `--print TOOL [--folder FOLDER] [--piece PIECE] [--file FILE] [--data NAME] [--kind KIND]` runs one
 // tool once and prints its JSON.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { scan } from '../scan.mjs';
 import { validateTable } from '../schema.mjs';
-import { diff } from '../draft.mjs';
-import { api, map, page } from './state.mjs';
-import { measured } from './results.mjs';
+import { diff, draft } from '../draft.mjs';
+import { gapReport, gapsOf } from '../gaps.mjs';
+import { api, data, map, page } from './state.mjs';
+import { serve } from './stdio.mjs';
+import { git, historyOf, measured } from './results.mjs';
+import { inside } from './inside.mjs';
+import { brief } from './brief.mjs';
+import { roads } from './roads.mjs';
+import { stampOf, strays } from '../tracked.mjs';
+import { readTable } from '../table.mjs';
 import { work, workByPiece } from './work.mjs';
 import { readProposals, measure, proposedPage } from './proposals.mjs';
 
-const { values, positionals } = parseArgs({ options: { print: { type: 'string' }, folder: { type: 'string' }, piece: { type: 'string' }, proposal: { type: 'string' } }, allowPositionals: true });
+const { values, positionals } = parseArgs({ options: { print: { type: 'string' }, folder: { type: 'string' }, piece: { type: 'string' }, file: { type: 'string' }, data: { type: 'string' }, proposal: { type: 'string' }, kind: { type: 'string' } }, allowPositionals: true });
 const root = resolve(positionals[0] ?? process.cwd());
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
+let last = {};
 function read() {
-  const table = JSON.parse(readFileSync(resolve(root, 'structure.json'), 'utf8'));
+  // A project with no table yet is read by the one its code drafts.
+  const drafted = !existsSync(resolve(root, 'structure.json')), stated = drafted ? undefined : readTable(root);
+  // Taken before the scan: a file changed while it runs makes the next call scan again.
+  const stamp = JSON.stringify(stated) + stampOf(root), table = stated ?? (stamp === last.stamp ? last.table : draft(root));
   const problems = validateTable(table);
   if (problems.length) throw new Error(`structure.json is invalid:\n${problems.join('\n')}`);
-  return { table, inventory: scan(root, table), ...measured(root, table), work: workByPiece(table, work(root)) };
+  const head = git(root, 'rev-parse', 'HEAD');
+  if (stamp !== last.stamp) last = { ...last, stamp, table, inventory: scan(root, table) };
+  if (head !== last.head) last = { ...last, head, history: historyOf(root) };
+  return { drafted, table, inventory: last.inventory, ...measured(root, table), work: workByPiece(table, work(root)), history: last.history };
 }
 
 const folder = { type: 'object', properties: {
@@ -33,8 +46,12 @@ const folder = { type: 'object', properties: {
 } };
 const none = { type: 'object', properties: {} };
 const tools = {
+  crete_brief: {
+    description: 'Start here: the whole project on one short page, also for a project with no structure.json yet. Every part with its folder, what it does, the data it takes and gives, the database tables and other stores (files, browser storage) it keeps and who else fills or reads them, whose code it uses and which branch is changing it now; the checks; how much does not fit the map; and the left-over files. The other tools answer one question about one part; crete_map is everything at once, and long.',
+    inputSchema: none, run: () => { const { drafted, table, inventory, work } = read(); return brief(root, table, inventory, gapsOf(table, inventory, strays(root)), { drafted, work }); },
+  },
   crete_map: {
-    description: 'The whole map: every station with its folder, kind, what it does, the data it consumes and produces, the stations it uses and starts, the libraries and programs it uses, its checks with their last results (passed, failed, not measured, stale), and the checker\'s findings.',
+    description: 'The whole map: every station with its folder, kind, what it does, the data it consumes and produces, the stations it uses and starts, the libraries and programs it uses, its size (source files, lines, test lines, commits that changed it), how many promises it makes (crete_api lists them), its checks with their last results (passed, failed, not measured, stale), and the checker\'s findings.',
     inputSchema: none, run: () => { const s = read(); return map(s.table, s.inventory, s); },
   },
   crete_page: {
@@ -47,13 +64,28 @@ const tools = {
       return proposedPage(root, s.table, s.inventory, found.proposal, at, s);
     },
   },
+  crete_roads: {
+    description: 'How the stations connect, checks apart: every pair that touch, with the data the table says passes between them (and whether the code confirms it) and how the code of each uses the other (files that import or launch it, counted, or named with `piece`; and its database tables they touch). `shape` sums the whole up: how many stations and roads, the share of the code in the largest station, roads with no data named on them, and loops of stations that all depend on each other. Pass `piece` for one station\'s roads. Read it to see what a change will reach, before placing a new station, and to judge whether a change made the project more or less modular.',
+    inputSchema: { type: 'object', properties: { piece: { type: 'string', description: 'Optional: one station, as in crete_map.' } } },
+    run: ({ piece }) => { const s = read(); return roads(s.table, s.inventory, { piece, history: s.history }); },
+  },
   crete_api: {
-    description: 'One station\'s API, read from its code: what it does, the data it consumes and produces, and every function other stations can call, each with its signature, what its author says it does, and the named types it takes and gives. `inner` lists the functions only its own files use. Read this before calling a station or opening its files.',
+    description: 'One station\'s API, read from its code: what it does, what it promises (each rule it must keep, with the test that proves it), the data it consumes and produces, and every function other stations can call, each with its signature, what its author says it does, and the named types it takes and gives, the columns of every database table it creates, and `stores`: every other place it keeps data (files, folders, browser storage), with the files that put and take there and the other stations that do. `inner` lists the functions only its own files use. Read this before calling a station, changing it or opening its files.',
     inputSchema: { type: 'object', properties: { piece: { type: 'string', description: 'The station\'s name, as in crete_map.' } }, required: ['piece'] },
     run: ({ piece }) => { const s = read(); return api(s.table, s.inventory, piece); },
   },
+  crete_inside: {
+    description: 'What one station looks like inside, read from its code and git, nothing declared: every source file, largest first, with its lines, how many commits changed it, the station\'s own files it uses and is used by, the other stations it uses and those that use it, its libraries and programs, the database tables its SQL creates, alters, writes or reads (with `part` when the table is another station\'s: a dependency the map does not show), and its largest functions with their lines and tables. Pass `file` for every function of one file. Use it to find where to work without opening files, and to see where a large station divides.',
+    inputSchema: { type: 'object', properties: { piece: { type: 'string', description: 'The station\'s name, as in crete_map.' }, file: { type: 'string', description: 'Optional: one of its files, as listed here.' } }, required: ['piece'] },
+    run: ({ piece, file }) => { const s = read(); return inside(s.table, s.inventory, piece, { history: s.history, file }); },
+  },
+  crete_data: {
+    description: 'The shape of one piece of data: every field of the type an artifact carries, and of every type inside it, as the code has them now against the copy the owner approved in the table (approved, differs, not approved yet), and which stations it goes from and to. Takes an artifact or a type name. Use it to know what crosses a wire, and to check a claim that a change kept or made a shape.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'An artifact from crete_map, or a type such as protocol::RunResult from crete_api.' } }, required: ['name'] },
+    run: ({ name }) => { const s = read(); return data(s.table, s.inventory, name); },
+  },
   crete_proposals: {
-    description: 'Every plan in proposals/<name>.json, measured against the code: its status (not started, building, contradicted, built, failed, worked, invalid), its hypothesis (`why`), each item (a new piece, a removal, a new link between pieces) built or not, the checks that must pass with their last results, and `problems`: where built code went another way. A proposal is { "why", "checks": [check pieces or pieces with their own check], "table": a JSON merge patch (RFC 7386) of structure.json }; agents may write one and land it through the gate like any change. Only the owner turns it into the table.',
+    description: 'Every plan in proposals/<name>.json, measured against the code: its status (not started, building, contradicted, built, failed, worked, invalid), its hypothesis (`why`), each item (a new piece, a removal, a new link between pieces, a planned data shape or database table) built or not, the checks that must pass with their last results, and `problems`: where built code went another way. A proposal is { "why", "checks": [check pieces or pieces with their own check], "table": a JSON merge patch (RFC 7386) of structure.json }; agents may write one and land it through the gate like any change. Only the owner turns it into the table.',
     inputSchema: none, run: () => {
       const s = read(), state = { ...s, before: s.inventory };
       return readProposals(root).map(({ name, proposal, error }) => ({ name, ...(error ? { status: 'invalid', problems: [error] } : measure(root, s.table, proposal, state)) }));
@@ -67,8 +99,17 @@ const tools = {
     },
   },
   crete_check: {
-    description: 'The checker\'s findings: every place the code breaks the table (a link it does not allow, a dead station, a file with no owner). Empty means the code matches the table.',
+    description: 'The checker\'s findings: every place the code breaks the table (a link it does not allow, a dead station, a file with no owner, a data shape or database table that differs from the approved one). Empty means the code matches the table.',
     inputSchema: none, run: () => read().inventory.problems,
+  },
+  crete_gaps: {
+    description: 'What does not fit: every file in the project held against the map, and what breaks it, is excused from it, belongs to nothing (left-over files), cannot be read or followed, or has no check. By default the number of each kind, in the order to clean them up, with what it means and how to close it, and the numbers of every station; pass `piece` or `kind` for the list itself. An empty crete_check speaks only for what was read; this says what was not. The gate refuses a change that adds any.',
+    inputSchema: { type: 'object', properties: { piece: { type: 'string', description: 'Optional: one station, as in crete_map.' }, kind: { type: 'string', description: 'Optional: one kind, as listed here.' } } },
+    run: ({ piece, kind }) => {
+      const { table, inventory } = read();
+      if (piece !== undefined && !table.pieces[piece]) throw new Error(`no piece named ${piece}`);
+      return gapReport(gapsOf(table, inventory, strays(root)), { piece, kind });
+    },
   },
   crete_diff: {
     description: 'Where the code and the table disagree: links the table refuses, permissions no code uses any more, and packages with no station of their own.',
@@ -76,32 +117,9 @@ const tools = {
   },
 };
 
-function answer(method, params) {
-  if (method === 'initialize') return { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'crete', version } };
-  if (method === 'ping') return {};
-  if (method === 'tools/list') return { tools: Object.entries(tools).map(([name, { description, inputSchema }]) => ({ name, description, inputSchema })) };
-  if (method === 'tools/call') {
-    const tool = tools[params?.name];
-    if (!tool) throw Object.assign(new Error(`unknown tool ${params?.name}`), { code: -32602 });
-    try {
-      return { content: [{ type: 'text', text: JSON.stringify(tool.run(params.arguments ?? {}), null, 2) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: error.message }], isError: true };
-    }
-  }
-  throw Object.assign(new Error(`unknown method ${method}`), { code: -32601 });
-}
-
 if (values.print) {
   const tool = tools[values.print];
   if (!tool) { console.error(`unknown tool ${values.print}; tools: ${Object.keys(tools).join(', ')}`); process.exit(2); }
-  console.log(JSON.stringify(tool.run({ folder: values.folder, piece: values.piece, proposal: values.proposal }), null, 2));
-} else createInterface({ input: process.stdin }).on('line', line => {
-  if (!line.trim()) return;
-  let message;
-  try { message = JSON.parse(line); } catch { return process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }) + '\n'); }
-  if (message.id === undefined) return;
-  let reply;
-  try { reply = { result: answer(message.method, message.params) }; } catch (error) { reply = { error: { code: error.code ?? -32603, message: error.message } }; }
-  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, ...reply }) + '\n');
-});
+  const said = tool.run({ folder: values.folder, piece: values.piece, file: values.file, name: values.data, proposal: values.proposal, kind: values.kind });
+  console.log(typeof said === 'string' ? said : JSON.stringify(said, null, 2));
+} else await serve(tools, { name: 'crete', version });

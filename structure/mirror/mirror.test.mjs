@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { copyFileSync, mkdirSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
+import { copyFileSync, cpSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -57,8 +57,8 @@ test('unresolved in another folder cannot conceal a missing edge; extra edges co
 test('planted relative-import omission fails the real oracle and survives reduction', async () => {
   const root = workspace({});
   try {
-    mkdirSync(join(root, 'readers'));
-    for (const file of ['readers/node.mjs', 'readers/node-pins.mjs', 'readers/says.mjs', 'readers/node-platform.json', 'globs.mjs']) copyFileSync(new URL('../' + file, import.meta.url), join(root, file));
+    cpSync(new URL('../readers', import.meta.url), join(root, 'readers'), { recursive: true });
+    copyFileSync(new URL('../globs.mjs', import.meta.url), join(root, 'globs.mjs'));
     symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(root, 'node_modules'), 'dir');
     const patch = spawnSync('git', ['apply', '--recount', fileURLToPath(new URL('./planted-node.patch', import.meta.url))], { cwd: root, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
     assert.equal(patch.status, 0, patch.stderr);

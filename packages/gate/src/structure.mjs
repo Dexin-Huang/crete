@@ -1,4 +1,18 @@
+import { isTable, joinTable } from "@crete/structure";
+import * as git from "./git.mjs";
 import { RULEBOOK_PATH, STATION_CHECK_KINDS } from "./rulebook.mjs";
+
+/**
+ * The table a commit states, its folders' own rows joined in, as text; null when it has none. Throws, naming the file,
+ * when the files do not make one table. With `over`, the table of a merge: a path in `over.paths` is read from `over.commit`.
+ */
+export function tableAt(repo, commit, over = { paths: [] }) {
+	const from = (path) => (over.paths.includes(path) ? over.commit : commit);
+	const read = (path) => git.readFile(repo, from(path), path);
+	if (read("structure.json") === null) return null;
+	const files = new Set([commit, ...(over.commit ? [over.commit] : [])].flatMap((each) => git.filesAt(repo, each)));
+	return JSON.stringify(joinTable([...files].filter((path) => isTable(path) && read(path) !== null), read));
+}
 
 const isCheck = row => STATION_CHECK_KINDS.includes(row.kind);
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -8,8 +22,8 @@ const folderOf = path => (path === "**" ? "" : path.endsWith("/**") ? path.slice
 const ownerOf = (folders, path) => [...folders].filter(([, folder]) => folder === "" || path.startsWith(folder + "/")).sort((a, b) => b[1].length - a[1].length)[0]?.[0];
 
 /**
- * The pieces a set of changed paths belongs to, by the table `text`. The table and the rulebook belong to no piece and
- * stand under their own paths: two changes to either meet as two changes to one piece do.
+ * The pieces a set of changed paths belongs to, by the table `text`. The table, the rulebook and each plan in
+ * `proposals/` belong to no piece and stand under their own paths: two changes to one meet as two changes to one piece do.
  * @param {string} text the table, structure.json
  * @param {string[]} paths
  * @returns {{ ok: true, value: Set<string> } | { ok: false, error: string }}
@@ -30,7 +44,7 @@ export function touchedPieces(text, paths) {
 	}
 	const touched = new Set();
 	for (const path of paths) {
-		const owner = path === "structure.json" || path === RULEBOOK_PATH ? path : ownerOf(folders, path);
+		const owner = path === "structure.json" || path === RULEBOOK_PATH || /^proposals\/[^/]+\.json$/.test(path) ? path : ownerOf(folders, path);
 		if (owner === undefined) return { ok: false, error: `structure.json: ${path}: expected one owner, found 0` };
 		touched.add(owner);
 	}

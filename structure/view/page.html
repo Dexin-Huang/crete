@@ -34,6 +34,21 @@ html, body { margin: 0; height: 100%; font: 14px/1.45 system-ui, sans-serif; col
 #detail .api .fn b { color: #1e1e1e; }
 #detail .api .fn p { margin: 2px 0 0; font-size: 13px; }
 #detail .api summary { cursor: pointer; margin-top: 12px; color: #495057; }
+/* Data: one field a row, and whether it is what the design says. */
+#detail .fields { margin: 6px 0 8px; border: 1px solid #ececec; border-radius: 6px; background: #fff; }
+#detail .fields code { padding: 3px 9px; border-bottom: 1px solid #f1f3f5; overflow-wrap: anywhere; color: #868e96; }
+#detail .fields code:last-child { border-bottom: 0; }
+#detail .fields b { color: #1e1e1e; margin-right: 6px; }
+#detail .fields .off { background: #fff5f5; }
+#detail .fields em { display: block; color: #e03131; font-style: normal; }
+#detail .verdict { font-size: 13px; }
+#detail .verdict.ok { color: #2f9e44; }
+#detail .verdict.off { color: #e03131; }
+#detail details { margin: 6px 0; }
+#detail summary { cursor: pointer; color: #495057; }
+#detail .file { text-transform: none; letter-spacing: 0; }
+#detail .fn section { margin-top: 4px; }
+#detail .fn button { font-size: 12px; padding: 1px 7px; }
 #detail button.part { display: block; width: 100%; text-align: left; margin: 5px 0; }
 #detail code { display: block; font: 12.5px/1.6 ui-monospace, monospace; color: #495057; }
 </style>

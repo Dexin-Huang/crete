@@ -4,6 +4,9 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { nodePins } from './node-pins.mjs';
+import { strings } from './node-shapes.mjs';
+import { holdsSql } from './sql.mjs';
+import { nodeInside } from './node-inside.mjs';
 
 const CODE = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx'];
 const SOURCE = CODE.map(ext => `**/*${ext}`);
@@ -270,10 +273,14 @@ export function createNodeReader({ root, folders = new Map(), pieces = {}, owner
   return {
     name: 'node',
     files: [...SOURCE, ...JSON_FILES],
+    data: JSON_FILES,
+    inside() { return nodeInside; },
     // Source modules also supply imported constants used to recover static launches.
     manifests: [...SOURCE, ...JSON_FILES],
     pins(file) { return signatures.pins.get(file) ?? []; },
     typeDefinitions() { return signatures.definitions; },
+    shapes() { return signatures.shapes; },
+    sql(file, text) { return !file.endsWith('.json') && holdsSql(text) ? strings(file, text).filter(holdsSql) : []; },
     does(file, text) {
       if (!entries.has(file)) return;
       const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
@@ -310,7 +317,7 @@ export function createNodeReader({ root, folders = new Map(), pieces = {}, owner
           if (texts.has(resolved) && owner(resolved) === id) doors.add(resolved);
         }
       }
-      signatures = nodePins(texts, owner, folders, pieces, doors);
+      signatures = nodePins(texts, tree, owner, folders, pieces, doors);
     },
     edges(file, text) {
       const found = [];
@@ -463,8 +470,7 @@ export function createNodeReader({ root, folders = new Map(), pieces = {}, owner
         if (matches(file, launchFiles)) commands(json);
         return found;
       }
-      texts.set(file, text);
-      trees.delete(file);
+      if (texts.get(file) !== text) { texts.set(file, text); trees.delete(file); }
       const source = tree(file);
       if (source.parseDiagnostics.length) throw new Error('cannot parse: ' + source.parseDiagnostics.map(d => ts.flattenDiagnosticMessageText(d.messageText, ' ')).join('; '));
       for (const rule of options.forbiddenText ?? []) if (matches(file, rule.paths) && new RegExp(rule.pattern).test(text)) found.push({ kind: 'invalid', to: `forbidden source text ${rule.pattern}` });

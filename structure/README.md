@@ -5,8 +5,8 @@ It reports ownership, dependency, artifact-flow, liveness, and coverage findings
 and draws the same graph as Mermaid. It parses source without executing project
 code or the check commands in the table.
 
-Package version 1.4.1. Schema version 1. Requires Node >=22.19 and Git. MIT license.
-See [changes in 1.4.1](CHANGELOG.md).
+Package version 1.5.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
+See [changes in 1.5.0](CHANGELOG.md).
 
 ## Install and run
 
@@ -21,7 +21,7 @@ npm pack ./structure --pack-destination /tmp
 In the consuming project:
 
 ```sh
-npm install --save-dev --save-exact /tmp/crete-structure-1.4.1.tgz
+npm install --save-dev --save-exact /tmp/crete-structure-1.5.0.tgz
 npx --no-install structure check
 ```
 
@@ -34,17 +34,19 @@ structure scan --json [ROOT]
 structure inventory [ROOT]
 structure draw [ROOT] [--level N] [--focus FOLDER] [--depth N] [--check FILE]
 structure draft [ROOT] [--diff]
+structure split [ROOT]
+structure gaps [ROOT] [--json]
 structure apply-proposal PROPOSAL [--root ROOT]
 structure selftest [--json]
 ```
 
 Commands except `selftest` and `apply-proposal` default to the current directory. They accept either
 one positional root or `--root ROOT`, and optional `--table FILE`. The table defaults
-to ROOT/structure.json. An explicit table path resolves from the caller directory
+to ROOT/structure.json with the rows its folders keep (`part.json`, below). An explicit table path resolves from the caller directory
 and does not change the governed root. Extra arguments and unknown flags fail.
 `inventory` always emits JSON and does not accept `--json`.
 `apply-proposal` requires the proposal path, defaults its root to the current
-directory, and accepts `--root ROOT`. It always writes ROOT/structure.json and
+directory, and accepts `--root ROOT`. It writes the files of ROOT's own table and
 does not accept `--table`.
 
 `check`, `scan`, and `inventory` exit 0 when clean and 1 for findings. Invalid
@@ -52,6 +54,16 @@ arguments or input that prevents the command from running exit 2. A malformed
 claimed source file is a finding. `check` prints findings or a positive checked
 file count, followed by the outside-coverage count. The other two print the
 inventory. "Tracked files outside dependency coverage" are tracked files whose imports and launches no enabled language reader checks; `inventory` lists their paths.
+
+`gaps` holds every file against the table and lists what does not fit, by kind in the
+order to clean up: breaks (`broken`), breaks an exception allows (`excused`), files git
+neither tracks nor ignores (`stray`), tracked files that nothing which itself belongs uses, names or reads (`loose`),
+code in a language no reader reads (`unread`), runtime loads and launches the checker
+cannot follow (`computed`), pieces that use each other with no artifact between them
+(`unnamed`), and pieces with no check (`unwatched`). `loose` goes by the words of the
+repository, so look before deleting. With no `structure.json` the code is held to the table
+`draft` would print, and nothing is written. It exits 0 whatever it finds; `check` prints
+the totals.
 
 `draw` prints a Mermaid flowchart. Its default folder level is 1. A focused view
 uses `--depth` relative to the focus, defaulting to 1; depth 0 collapses the view.
@@ -95,19 +107,40 @@ A supported file whose owner does not assign a matching reader fails coverage.
 Files no registered reader claims appear in `outsideCoverage`; their dependencies
 and ownership are not checked. Unsupported languages still need their own checks.
 
+### Promises
+
+A rule a piece must keep is stated once, as the title of the test that proves it:
+`test('promise: stock leaves out items it has none of', ...)` (also `it`), or in Rust
+`// promise: ...` above the test's attribute. `scan` returns them as `promises`:
+`{ file, line, from, promise }`, `from` being the piece owning the file. A title in a
+comment or string, a skipped test and a test with an empty body state nothing. The
+checker does not run the tests or judge whether one proves its title.
+
 ### Apply a proposal
 
 Run `structure apply-proposal proposals/name.json` from the project root, or add
 `--root ROOT`. The command applies the proposal's `table` JSON merge patch:
 objects merge, arrays replace, and `null` deletes. It validates the resulting
-table and scans the tracked code before writing `structure.json`. Stage new
+table and scans the tracked code before writing it. Stage new
 files first so the scan sees them. Findings exit 1 and leave the table unchanged;
 invalid arguments or unreadable input exit 2. Commit the patch with its code and
 ask the owner to land the branch with `--owner`.
 
+### A row in its own folder
+
+One file that every part must change is where agents working at the same time collide. So a folder may state its own row,
+as `<folder>/part.json`: `name`, and the fields of a row but for `paths`, which is the folder itself. It may also state
+the `artifacts`, `shapes`, `inputs`, `deliverables` and `exceptions` that are about this part alone. `structure.json` keeps
+the rest. There is still one table: the two are joined before anything is checked, and stating one name twice is an error.
+
+`structure split` moves every row of a table into its folder, except the row of the whole repository (`**`). From then on
+`apply-proposal` and `record` write to the file a thing is stated in, and a new part's row goes to its folder. A `part.json`
+under the table's `testPaths` is a fixture and is not read. Crete's gate protects every `part.json` as it does
+`structure.json`.
+
 ## Table reference
 
-All root fields below are required except `launchFiles`. Unknown fields fail throughout the schema,
+All root fields below are required except `launchFiles` and `shapes`. Unknown fields fail throughout the schema,
 except inside a piece's optional `meta` object.
 
 | Field | Accepted value |
@@ -116,11 +149,12 @@ except inside a piece's optional `meta` object.
 | `pieceRoots` | Folder globs. Each matching tracked folder needs a piece at that folder or below it |
 | `testPaths` | File globs that classify edges as test-phase by default |
 | `contractRoots` | Nonempty list of permitted contract paths or globs |
-| `artifacts` | Map of artifact names to `{ meaning, contract, kind? }` |
+| `artifacts` | Map of artifact names to `{ meaning, contract, kind?, type? }` |
 | `inputs`, `deliverables` | Unique lists of declared artifact names |
 | `pieces` | Map of piece names to rows |
 | `exceptions` | List of exact exceptions described below |
 | `launchFiles` | Optional list of repository-relative globs selecting JSON launch declarations; defaults to `[]` |
+| `shapes` | Optional map of type names to `{ field: type text }`: the approved [shapes](#data-shapes-and-databases) |
 
 Artifact names match `^[a-z][a-z0-9-]*$`. Each meaning is a nonempty, single-line
 string. A contract must be a tracked, existing, non-symlink file under
@@ -177,7 +211,13 @@ file's phase. Reader edges can override the phase.
   resolved path, or the package spelling for a Node package alias.
 
 `launches` applies to both phases. Runtime imports into a `testOnly` piece fail
-even with `"*"`. Own-piece imports and launches are omitted. Unowned or computed
+even with `"*"`. Own-piece imports and launches are omitted.
+
+A piece whose runtime SQL touches a database table another piece creates uses that piece,
+as an import does. Its row permits it in the optional `tables` list, by table
+(`"ledger.sales"`) or for all of one piece's (`"ledger.*"`); anything else is a finding,
+`file (runtime): table -> ledger [sales]`. When several pieces create a table of that name,
+the permitted ones are meant. SQL is seen when one string holds the whole statement. Unowned or computed
 edges cannot be permitted by `"*"`. `external` lists contain module-specifier
 globs, not piece permissions. Here `*` has normal glob meaning and does not cross
 `/`; `**` does. Valid Node built-ins, with or without `node:`, need no external permission; an
@@ -528,6 +568,35 @@ state `does`, their text must match exactly after marker whitespace is trimmed.
 A mismatch reports the row and both values. Either declaration can be absent.
 Markers require no published `crete` library.
 
+### Data shapes and databases
+
+The table can hold the approved shape of the project's data, and `check` then fails on any difference between it and
+the code:
+
+```json
+"artifacts": { "land-order": { "meaning": "...", "contract": "contracts/src/lib.rs", "type": "contracts::LandOrder" } },
+"shapes": { "contracts::LandOrder": { "faction": "u8", "area": "Region" }, "contracts::Region": { "...": "..." } },
+"pieces": { "ledger": { "database": { "orders": { "id": "TEXT PRIMARY KEY", "state": "TEXT NOT NULL" } } } }
+```
+
+`structure record` writes all of it from the code as it is now and prints each shape it changed; landing that table is
+the owner approving it. It names an artifact's `type` itself when the artifact's contract file defines exactly one type
+of its name (`run-request`: `RunRequest`); name the others by hand and record again. Without a `type` or a `database`
+nothing is compared, and `draft --diff` names each piece that creates tables the table does not hold.
+
+- **Types** are Rust structs, enums and aliases (`crate::module::Name`), TypeScript interfaces, aliases, enums and
+  classes, and JavaScript's JSDoc typedefs (`piece::Name`, or `piece::file::Name` when two files of a piece define one
+  name). `shapes` holds the artifact's type and every type of the repository its fields name, so a change inside a
+  nested type is found too. A type that is not a record has the one field `=`; what a record adds by `extends` or `&`
+  is its field `&`. Types are compared as text: a rename is a difference, a comment or a line break is not.
+- **Database tables** come from `CREATE TABLE` and `ALTER TABLE` in runtime string literals and in `.sql` files, which
+  are read in path order as migrations (up only). Nothing is run. Tables an ORM builds from code are not read.
+- **A JSDoc typedef is what the author says.** The Rust and TypeScript compilers hold code to its types; plain
+  JavaScript needs its own validators and tests for that.
+
+`scan` returns every type as `shapes: { name: { file, fields, uses } }` and every database as
+`databases: { piece: { table: { column: definition } } }`.
+
 ### Reader interface
 
 `readers/index.mjs` registers trusted reader objects. Tables select their names;
@@ -543,7 +612,11 @@ can instead receive an explicit registry. A reader has this shape:
 	edges(file, text) { return [{ kind: 'import', to: 'src/target.ext' }]; },
 	pins(file, text) { return [{ fn: 'run', takes: [], gives: [] }]; }, // optional
 	does(file, text) { return 'turns input into output'; }, // optional
-	typeDefinitions() { return new Map([['crate::Type', 'src/type.ext']]); } // optional
+	typeDefinitions() { return new Map([['crate::Type', 'src/type.ext']]); }, // optional
+	shapes() { return new Map([['crate::Type', { file: 'src/type.ext', fields: { id: 'u8' }, uses: [] }]]); }, // optional
+	sql(file, text) { return ['CREATE TABLE t (id INTEGER)']; }, // optional: texts holding SQL
+	data: ['**/manifest.ext'], // optional: supported files that hold no code
+	inside() { return (file, text) => ({ declares: [{ name: 'run', kind: 'function', line: 1, lines: 4 }], texts: [{ text: 'a string', line: 2 }], uses: ['src/other.ext'] }); } // optional; `uses` only when the reader resolves use between files itself
 }
 ```
 
@@ -567,14 +640,14 @@ to perform filesystem I/O. Neither reader is exported as a package subpath.
 ## Library and verification
 
 ```js
-import { scan, validateTable, checkFlows, confirmedWires, view, draw, diagramBlock, checkDiagram } from '@crete/structure';
+import { scan, validateTable, checkFlows, confirmedWires, compare, reached, record, shapeFindings, view, draw, diagramBlock, checkDiagram } from '@crete/structure';
 ```
 
 The same functions are available from `/scan`, `/schema`, `/flows`, and `/draw`.
 `validateTable(table)` returns shape problems without filesystem access.
 `checkFlows(root, table)` validates first and returns `{ problems, dead }`, where
 `dead` contains `{ piece, reason }`. `scan` applies exceptions and returns
-`{ files, directories, edges, pins, typeOwners, does, problems, outsideCoverage }`. Each normalized edge
+`{ files, directories, edges, pins, typeOwners, shapes, databases, does, problems, outsideCoverage }`. Each normalized edge
 has `{ file, from, phase, kind, target, detail }`. Permitted computed edges also
 have `status: "permitted-dynamic"` and the declaration's `reason`. Callers should check `problems`
 for emptiness; diagnostic wording is not a structured API.

@@ -1,5 +1,5 @@
 import { posix as path } from 'node:path';
-import { parseRust } from './rust-parse.mjs';
+import { parseRust, rustLiterals } from './rust-parse.mjs';
 import { firstSentence, oneLine } from './says.mjs';
 
 const children = node => {
@@ -20,7 +20,7 @@ export function rustPins(index, inputs) {
     if (!texts.has(file) || (!body && ancestry.has(file))) return;
     const mod = { kind: 'module', crate, file, names, parent, items: new Map(), uses: [], attributeMacros: new Set() };
     modules.push(mod);
-    const tree = body ?? parseRust(texts.get(file)).topNode;
+    const tree = mod.tree = body ?? parseRust(texts.get(file)).topNode;
     const base = body ? path.join(parent.base, names.at(-1)) : !parent || path.basename(file) === 'mod.rs' ? path.dirname(file) : file.slice(0, -3);
     mod.base = base;
     for (const wrapped of children(tree)) {
@@ -264,5 +264,80 @@ export function rustPins(index, inputs) {
     }
   }
   for (const [file, values] of pins) pins.set(file, [...new Map(values.map(pin => [JSON.stringify(pin), pin])).values()]);
-  return { pins, definitions, does };
+  // Every struct, enum and type alias, private ones too: a field names what the data holds, whoever may touch it.
+  const shapes = new Map();
+  const said = (mod, node) => oneLine(source(mod, node).replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ' '));
+  const inOrder = list => children(list).filter(n => !['(', ')', ',', 'Vis', 'Attribute', 'LineComment', 'BlockComment'].includes(n.name));
+  function mentioned(mod, node, uses) {
+    if (['TypeIdentifier', 'ScopedTypeIdentifier'].includes(node.name)) {
+      const item = resolve(mod, source(mod, node).split('::').filter(Boolean));
+      if (item?.kind === 'type') uses.add(identity(item));
+    }
+    for (const child of children(node)) mentioned(mod, child, uses);
+  }
+  for (const mod of modules) for (const item of new Set(mod.items.values())) {
+    if (item.kind !== 'type' || item.mod !== mod || !['StructItem', 'UnionItem', 'EnumItem', 'TypeItem'].includes(item.node.name)) continue;
+    const { node } = item, fields = {}, uses = new Set();
+    const named = node.getChild('FieldDeclarationList'), ordered = node.getChild('OrderedFieldDeclarationList');
+    const body = named ?? ordered ?? node.getChild('EnumVariantList') ?? node.getChild('=')?.nextSibling;
+    for (const field of named?.getChildren('FieldDeclaration') ?? []) fields[source(mod, field.getChild('FieldIdentifier'))] = said(mod, field.getChild(':').nextSibling);
+    inOrder(ordered).forEach((field, i) => { fields[i] = said(mod, field); });
+    for (const variant of node.getChild('EnumVariantList')?.getChildren('EnumVariant') ?? []) {
+      const [name, ...rest] = children(variant).filter(n => n.name !== 'Attribute');
+      fields[source(mod, name)] = oneLine(rest.map(part => said(mod, part)).join(' '));
+    }
+    if (node.name === 'TypeItem' && body) fields['='] = said(mod, body);
+    if (body) mentioned(mod, body, uses);
+    const id = identity(item), known = shapes.get(id);
+    if (!known) shapes.set(id, { file: mod.file, fields, uses: [...uses].filter(use => use !== id) });
+    else if (known.file !== mod.file) (known.also ??= []).push(mod.file);
+  }
+  // What one file declares, with the lines each takes, the files of its crates it names an item or module of, and the
+  // text of every string in it. Code marked `cfg(test)` is left out. A path inside a macro's arguments is not seen.
+  function inside(file, text) {
+    const starts = [0];
+    for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) starts.push(at + 1);
+    const line = at => { let low = 0, high = starts.length; while (high - low > 1) { const mid = (low + high) >> 1; if (starts[mid] <= at) low = mid; else high = mid; } return low + 1; };
+    const declares = new Map(), uses = new Set(), tests = [];
+    const testOnly = (mod, node) => node.name === 'AttributeItem' && node.getChildren('Attribute').some(attr => /^#\[\s*(?:test|cfg\s*\(\s*test\s*\))\s*\]$/.test(source(mod, attr)));
+    const add = (kind, name, node) => declares.set(node.from, { name, kind, line: line(node.from), lines: line(node.to) - line(node.from) + 1 });
+    const point = (mod, parts) => {
+      // The longest start of a path that names something: the rest is a method, a variant or a constant.
+      for (let end = parts.length; end; end--) {
+        const item = resolve(mod, parts.slice(0, end));
+        const to = item?.kind === 'module' ? item.file : item?.mod?.file;
+        if (to) { if (to !== file) uses.add(to); return; }
+      }
+    };
+    for (const mod of modules.filter(item => item.file === file)) {
+      const named = (node) => {
+        if (node.name === 'ModItem' || testOnly(mod, node)) return;
+        if (node.name === 'UseDeclaration') return;
+        if (['ScopedIdentifier', 'ScopedTypeIdentifier'].includes(node.name)) point(mod, source(mod, node).split('::').filter(part => /^\w+$/.test(part)));
+        for (const child of children(node)) named(child);
+      };
+      const inTest = tests.some(range => range.from <= mod.tree.from && mod.tree.to <= range.to);
+      if (inTest) continue;
+      for (const use of mod.uses) if (!use.external) point(mod, use.name === '*' ? use.parts.slice(0, -1) : use.parts);
+      for (const wrapped of children(mod.tree)) {
+        if (testOnly(mod, wrapped)) { tests.push(wrapped); continue; }
+        named(wrapped);
+        const node = wrapped.name === 'AttributeItem' ? children(wrapped).find(n => n.name !== 'Attribute') : wrapped;
+        const path = name => [...mod.names, name].join('::');
+        if (node?.name === 'FunctionItem') add('function', path(itemName(mod, node)), node);
+        if (node?.name !== 'ImplItem' && node?.name !== 'TraitItem') continue;
+        const list = node.getChild('DeclarationList'), forNode = node.getChild('for');
+        const owner = node.name === 'TraitItem' ? itemName(mod, node) : source(mod, forNode ? forNode.nextSibling : children(node).find(n => !['impl', 'unsafe', 'TypeParamList'].includes(n.name))).replace(/<[\s\S]*$/, '');
+        for (const item of children(list)) {
+          const method = item.name === 'AttributeItem' ? children(item).find(n => n.name === 'FunctionItem') : item;
+          if (method?.name === 'FunctionItem' && method.getChild('Block')) add('method', `${path(owner)}::${itemName(mod, method)}`, method);
+        }
+      }
+    }
+    return {
+      declares: [...declares.values()], uses: [...uses].sort(),
+      texts: rustLiterals(text).filter(({ at }) => !tests.some(range => range.from <= at && at < range.to)).map(({ text, at }) => ({ text, line: line(at) })),
+    };
+  }
+  return { pins, definitions, does, shapes, inside };
 }

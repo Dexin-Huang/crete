@@ -9,11 +9,11 @@ import { join, resolve, sep } from "node:path";
 import { canonicalJson, isFinal, proposal as machine, UNKNOWN, validateDecision, validateGetDecision, validateProposal } from "@crete/protocol";
 import { attemptKey, CONTAINER_MEMORY, cleanupAttempt, DOCKER_TIMEOUT_MS, judgeOutput, markedProcesses, prepareAttemptDir, prepareCheck, prepareSource, protocolResult, runContainerCheck, runHostCheck } from "./checks.mjs";
 import * as git from "./git.mjs";
-import { checkLabel, decide, protectedChanges, testGuard } from "./guards.mjs";
+import { checkLabel, decide, gapChanges, promiseChanges, protectedChanges, testGuard } from "./guards.mjs";
 import { Ledger, readRecorded } from "./ledger.mjs";
-import { lockLedger } from "./lock.mjs";
+import { LedgerBusy, lockLedger, ownerDir, shareLedger } from "./lock.mjs";
 import { parseRulebook, RULEBOOK_PATH, TESTS_CHECK } from "./rulebook.mjs";
-import { deriveStructureChecks } from "./structure.mjs";
+import { deriveStructureChecks, tableAt } from "./structure.mjs";
 import { point, unrecordableLanding } from "./test-seam.mjs";
 
 export const MAIN = "refs/heads/main";
@@ -119,9 +119,11 @@ export class Gate {
 	 *   `containerMemory` (default "2g"): each check container's memory limit, as docker's `--memory` takes it.
 	 *   `operatorTokenHashFile`: the file (outside the governed repository) holding the SHA-256 of the operator token.
 	 *   `checkConcurrency` (default 2): how many proposals are checked at once; landing is always one at a time.
+	 *   `owns`: own just this one proposal id and share the ledger with other gates that each own theirs.
+	 *   `beforeLanding`: awaited once a proposal's checks passed, before `main` is read again and moved.
 	 * @returns {Promise<Gate>}
 	 */
-	static async open({ dir, repo, image, docker = "docker", dockerTimeoutMs = DOCKER_TIMEOUT_MS, containerMemory = CONTAINER_MEMORY, operatorTokenHashFile, checkConcurrency = CHECK_CONCURRENCY, now = Date.now } = {}) {
+	static async open({ dir, repo, image, docker = "docker", dockerTimeoutMs = DOCKER_TIMEOUT_MS, containerMemory = CONTAINER_MEMORY, operatorTokenHashFile, checkConcurrency = CHECK_CONCURRENCY, now = Date.now, owns, beforeLanding } = {}) {
 		if (typeof dir !== "string" || dir === "" || typeof repo !== "string" || repo === "") throw new GateError("usage", "open needs dir and repo");
 		if (!Number.isSafeInteger(checkConcurrency) || checkConcurrency < 1) throw new GateError("usage", "checkConcurrency must be an integer from 1");
 		const repoPath = resolve(repo);
@@ -133,7 +135,7 @@ export class Gate {
 		} catch (error) {
 			throw new GateError("environment", `the gate cannot list processes, so it cannot stop its checks: ${error.message.trim()}; run it where \`ps\` works (outside a sandbox that denies it)`);
 		}
-		const release = lockLedger(resolve(dir));
+		const release = owns === undefined ? lockLedger(resolve(dir)) : shareLedger(resolve(dir), owns);
 		let ledger;
 		try {
 			ledger = Ledger.open(resolve(dir), now);
@@ -142,6 +144,8 @@ export class Gate {
 			throw error;
 		}
 		const gate = new Gate({ dir: resolve(dir), repo: repoPath, image, dockerBin: docker, dockerTimeoutMs, containerMemory, operatorTokenHashFile, checkConcurrency, now, ledger, release });
+		gate.owns = owns;
+		gate.beforeLanding = beforeLanding;
 		if (git.mainCheckedOut(repoPath)) {
 			gate.warnings.push(
 				`main is checked out in ${repoPath}: a landing moves main but leaves that working directory and index behind (a commit made there would undo the landing); govern a bare repository`,
@@ -224,6 +228,7 @@ export class Gate {
 			let progressed = false;
 			for (const row of this.ledger.nonFinal()) {
 				const id = row.proposal_id;
+				if (this.owns !== undefined && id !== this.owns) continue;
 				if (held.has(id) || checking.has(id)) continue;
 				if (!looked.includes(id)) looked.push(id);
 				if (failure !== undefined) continue;
@@ -291,7 +296,11 @@ export class Gate {
 		const commit = this.#rulebookCommit(row);
 		const rulebook = this.#rulebookAt(commit);
 		if (!rulebook.ok || !rulebook.value.structureChecks) return rulebook;
-		return deriveStructureChecks(rulebook.value, git.readFile(this.repo, commit, "structure.json"), git.changes(this.repo, row.base, row.candidate), git.readFile(this.repo, row.candidate, "structure.json"));
+		try {
+			return deriveStructureChecks(rulebook.value, tableAt(this.repo, commit), git.changes(this.repo, row.base, row.candidate), tableAt(this.repo, row.candidate));
+		} catch (error) {
+			return { ok: false, error: error.message };
+		}
 	}
 
 	/** Why a proposal is stale now (`main` is not its base), or null. */
@@ -328,8 +337,13 @@ export class Gate {
 		if (!rulebook.ok) return rejected(`the rulebook on the base cannot be used: ${rulebook.error}`);
 		if (rulebook.value.version !== row.rulebook_version) return { to: "stale", reason: `the current rulebook is version ${rulebook.value.version}; the proposal names ${row.rulebook_version}` };
 		if (!git.isAncestor(this.repo, row.base, row.candidate)) return rejected("not a fast-forward: the candidate does not descend from the base");
-		const touched = protectedChanges(git.changes(this.repo, row.base, row.candidate), rulebook.value);
+		const changed = git.changes(this.repo, row.base, row.candidate);
+		const touched = protectedChanges(changed, rulebook.value);
 		if (row.kind !== "rule-change" && touched.length > 0) return rejected(`changes ${touched.join(", ")}; this changes the rules; land it with crete-workspace land <branch> --owner (the owner's key), or ask the owner`);
+		if (row.kind !== "rule-change") {
+			const { dropped } = promiseChanges(this.repo, row.base, row.candidate, changed, { revertOf: this.ledger.revertOf(row.candidate)?.reverted_base });
+			if (dropped.length > 0) return rejected(`drops ${dropped.map(({ promise, path }) => `the promise ${JSON.stringify(promise)} (${path})`).join(", ")}; restore its test, word for word in the title; if the rule itself is meant to end or change, land it with crete-workspace land <branch> --owner (the owner's key), or ask the owner`);
+		}
 		if (row.kind === "rule-change" && !bootstrap && touched.includes(RULEBOOK_PATH)) {
 			const next = this.#rulebookAt(row.candidate);
 			if (!next.ok) return rejected(`the candidate's rulebook is invalid: ${next.error}`);
@@ -340,11 +354,30 @@ export class Gate {
 		return null;
 	}
 
+	/**
+	 * The refusal of a change that adds what does not fit the map, or null. Only the owner's rule change may, and a
+	 * gate-built revert, which returns to what was already accepted. It reads the whole project twice, so it runs once,
+	 * after the cheap refusals.
+	 */
+	#blinded(row) {
+		const rulebook = this.#rulebookAt(this.#rulebookCommit(row));
+		if (row.kind === "rule-change" || !rulebook.value.structureChecks || this.ledger.revertOf(row.candidate) !== undefined) return null;
+		let added;
+		try {
+			added = gapChanges(this.repo, row.base, row.candidate);
+		} catch (error) {
+			return { to: "rejected", reason: `the gaps of the change could not be read: ${error.message}` };
+		}
+		if (added.length === 0) return null;
+		const named = added.slice(0, 10).map(({ kind, where }) => `${kind}: ${where}`).join("; ");
+		return { to: "rejected", reason: `adds gaps, what does not fit the map: ${named}${added.length > 10 ? `; and ${added.length - 10} more` : ""}; close them (structure gaps says how); if one is meant to stay, land it with crete-workspace land <branch> --owner (the owner's key), or ask the owner` };
+	}
+
 	/** Screen and check one proposal in `received` or `checking`, until it is `passed`, `rejected` or `stale`. */
 	async #checkStep(proposalId) {
 		const row = this.ledger.get(proposalId);
 		if (row.state === "received") {
-			const refusal = this.#screen(row);
+			const refusal = this.#screen(row) ?? this.#blinded(row);
 			if (refusal !== null) this.ledger.move(proposalId, "received", refusal.to, { reason: refusal.reason });
 			else await this.#check(row, "received");
 		} else if (row.state === "checking") {
@@ -359,7 +392,10 @@ export class Gate {
 	/** Land one proposal in `passed` or `landing`: `held`, or the state it reached. */
 	async #landStep({ proposal_id: proposalId }) {
 		const row = this.ledger.get(proposalId);
-		if (row.state === "passed") return this.#land(row);
+		if (row.state === "passed") {
+			await this.beforeLanding?.();
+			return this.#land(row);
+		}
 		if (row.state === "landing") return this.#settleLanding(row, { retry: true });
 		return row.state;
 	}
@@ -623,8 +659,35 @@ export class Gate {
 
 	// ---- recovery ------------------------------------------------------------------------------------------------
 
+	/**
+	 * In a shared ledger, end what a dead owner left: clean up its checks and record it `stale`. Its owner's lock is
+	 * taken meanwhile, so a live owner is never touched and only one gate does it.
+	 */
+	async #recoverShared() {
+		for (const { proposal_id: id } of this.ledger.nonFinal()) {
+			if (id === this.owns) continue;
+			let release;
+			try {
+				release = lockLedger(ownerDir(this.dir, id));
+			} catch (error) {
+				if (error instanceof LedgerBusy) continue;
+				throw error;
+			}
+			try {
+				const row = this.ledger.get(id);
+				if (isFinal(machine, row.state)) continue;
+				if (row.attempt > 0) await this.#cleanup(row);
+				this.ledger.move(id, row.state, "stale", { reason: "the landing ended before it was decided" });
+			} finally {
+				rmSync(ownerDir(this.dir, id), { recursive: true, force: true });
+				release();
+			}
+		}
+	}
+
 	/** Each non-final proposal's recovery move, from the ledger's record alone. */
 	async #recover() {
+		if (this.owns !== undefined) return this.#recoverShared();
 		for (const row of this.ledger.nonFinal()) {
 			if (row.state === "checking") {
 				if (row.attempt > 0) {

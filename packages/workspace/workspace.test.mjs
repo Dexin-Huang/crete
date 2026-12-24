@@ -189,6 +189,7 @@ function pieces() {
 	const { top, repo, commit } = made;
 	for (const dir of [".crete", "a", "b", "checks/graph"]) mkdirSync(join(repo, dir), { recursive: true });
 	const table = { pieces: {
+		root: { kind: "runtime", paths: ["**"] },
 		a: { kind: "runtime", paths: ["a/**"], check: { command: "echo a-own" } },
 		b: { kind: "runtime", paths: ["b/**"], check: { command: "echo b-own" } },
 		graph: { kind: "check", paths: ["checks/graph/**"], guards: ["a", "b"], command: "test -f structure.json" },
@@ -255,6 +256,48 @@ test("main moved on in the same piece, or the table changed on both sides: land 
 	assert.ok(existsSync(rules));
 });
 
+test("promise: two changes that each add a test to one test part both land; the same test file changed twice is still theirs to settle", () => {
+	const { repo, run, add, commit, single } = pieces();
+	const dir = add("in-a");
+	commit(dir, "a/work");
+	commit(dir, "checks/graph/a-test");
+	commit(repo, "b/elsewhere");
+	commit(repo, "checks/graph/b-test");
+	const landed = run("land", "in-a");
+	assert.equal(landed.status, 0, landed.stderr);
+	assert.ok(["a/work", "b/elsewhere", "checks/graph/a-test", "checks/graph/b-test"].every((path) => existsSync(join(repo, path))) && single());
+
+	const again = add("same-test");
+	for (const where of [again, repo]) {
+		writeFileSync(join(where, "checks/graph/keep"), where);
+		git(where, "add", "checks");
+		commit(where, "checks/graph/one");
+	}
+	const refused = run("land", "same-test");
+	assert.equal(refused.status, 1);
+	assert.match(refused.stderr, /same-test and main both changed graph: /);
+});
+
+test("promise: two agents who each add a part, a folder with its own row, and its plan both land and settle nothing", () => {
+	const { repo, run, add, commit, single } = pieces();
+	const dirs = ["c", "d"].map((name) => {
+		const dir = add(`add-${name}`);
+		mkdirSync(join(dir, name));
+		writeFileSync(join(dir, name, "part.json"), JSON.stringify({ name, kind: "runtime", check: { command: `test -f ${name}/value` } }));
+		mkdirSync(join(dir, "proposals"));
+		writeFileSync(join(dir, "proposals", `${name}.json`), "{}");
+		git(dir, "add", `${name}/part.json`, "proposals");
+		commit(dir, `${name}/value`);
+		return dir;
+	});
+	for (const name of ["c", "d"]) {
+		const landed = run("land", `add-${name}`, "--owner");
+		assert.equal(landed.status, 0, landed.stderr);
+	}
+	assert.ok(["c/part.json", "c/value", "d/part.json", "d/value"].every((file) => existsSync(join(repo, file))) && single());
+	assert.ok(dirs.every((dir) => !existsSync(dir)));
+});
+
 test("landings take turns: land waits while another holds the gate, then lands", async () => {
 	const { repo, env, add, commit, ledger } = pieces();
 	const dir = add("in-b");
@@ -274,6 +317,120 @@ test("landings take turns: land waits while another holds the gate, then lands",
 	held.close();
 	assert.equal(await exited, 0, stderr);
 	assert.ok(existsSync(join(repo, "b/work")) && !existsSync(dir));
+});
+
+test("promise: landings in different parts at the same moment all land, each checked once", async () => {
+	const { repo, env, add, commit, ledger, single } = pieces();
+	const names = ["c", "d", "e", "f"];
+	for (const name of names) {
+		const dir = add(`add-${name}`);
+		mkdirSync(join(dir, name));
+		writeFileSync(join(dir, name, "part.json"), JSON.stringify({ name, kind: "runtime", check: { command: "sleep 1" } }));
+		git(dir, "add", `${name}/part.json`);
+		commit(dir, `${name}/value`);
+	}
+	const ended = await Promise.all(names.map((name) => new Promise((resolve) => {
+		const child = spawn(process.execPath, [script, "land", `add-${name}`, "--owner"], { cwd: repo, env, stdio: ["ignore", "ignore", "pipe"] });
+		let stderr = "";
+		child.stderr.on("data", (chunk) => (stderr += chunk));
+		child.on("exit", (code) => resolve({ code, stderr }));
+	})));
+	assert.deepEqual(ended.map(({ code }) => code), [0, 0, 0, 0], ended.map(({ stderr }) => stderr).join(""));
+	assert.ok(names.every((name) => existsSync(join(repo, name, "value"))) && single());
+	const gate = new DatabaseSync(join(ledger, "gate.sqlite"), { readOnly: true });
+	assert.equal(gate.prepare("SELECT count(*) AS n FROM proposals").get().n, names.length);
+	gate.close();
+});
+
+/** New parts, each with the check command given, landing one behind the other: `start(name)` resolves once it is in line. */
+function inLine(commands) {
+	const made = pieces();
+	const { top, repo, env, add, commit, ledger } = made;
+	const marks = join(top, "marks");
+	mkdirSync(marks);
+	for (const [name, command] of Object.entries(commands)) {
+		const dir = add(`add-${name}`);
+		mkdirSync(join(dir, name));
+		writeFileSync(join(dir, name, "part.json"), JSON.stringify({ name, kind: "runtime", check: { command: command(marks) } }));
+		git(dir, "add", `${name}/part.json`);
+		commit(dir, `${name}/value`);
+	}
+	const until = async (what, seen) => {
+		for (const end = Date.now() + 30_000; !seen(); ) {
+			assert.ok(Date.now() < end, `never seen: ${what}`);
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+	};
+	const start = async (name) => {
+		const child = spawn(process.execPath, [script, "land", `add-${name}`, "--owner"], { cwd: repo, env, stdio: ["ignore", "ignore", "pipe"] });
+		let stderr = "";
+		child.stderr.on("data", (chunk) => (stderr += chunk));
+		const ended = new Promise((resolve) => child.on("exit", (code) => resolve({ code, stderr })));
+		await until(`${name}'s check`, () => existsSync(join(marks, name)) || child.exitCode !== null);
+		return { child, ended };
+	};
+	const rows = () => {
+		const db = new DatabaseSync(join(ledger, "gate.sqlite"), { readOnly: true });
+		try {
+			return db.prepare("SELECT job_id, state FROM proposals ORDER BY seq").all().map((row) => `${/^job-(?:add-)?([a-z]+)/.exec(row.job_id)[1]} ${row.state}`);
+		} finally {
+			db.close();
+		}
+	};
+	return { ...made, start, rows };
+}
+/** A check that says it runs, then waits for another part's to run: it passes only when the two run at the same time. */
+const beside = (name, other, then = "exit 0") => (marks) => `touch '${marks}/${name}'; for i in $(seq 200); do test -e '${marks}/${other}' && ${then}; sleep 0.1; done; exit 1`;
+
+test("promise: landings are checked side by side, each on top of the one ahead, and reach main in order", async () => {
+	const { repo, start, rows, single } = inLine({ c: beside("c", "d"), d: beside("d", "c") });
+	const [c, d] = [await start("c"), await start("d")];
+	for (const { code, stderr } of [await c.ended, await d.ended]) assert.equal(code, 0, stderr);
+	assert.deepEqual(rows(), ["c landed", "d landed"], "each was checked once");
+	const order = git(repo, "log", "--first-parent", "--reverse", "--format=%H", "main", "--", "c/value", "d/value").split("\n");
+	assert.ok(order.length > 0 && existsSync(join(repo, "c/value")) && existsSync(join(repo, "d/value")) && single());
+});
+
+test("promise: work the gate refused does not reach main with the landing behind it, which is checked again without it", async () => {
+	const { repo, start, rows, single } = inLine({ c: beside("c", "d", "exit 7"), d: beside("d", "c") });
+	const [c, d] = [await start("c"), await start("d")];
+	assert.equal((await c.ended).code, 1);
+	const behind = await d.ended;
+	assert.equal(behind.code, 0, behind.stderr);
+	assert.deepEqual(rows(), ["c rejected", "d stale", "d landed"]);
+	assert.ok(!existsSync(join(repo, "c")) && existsSync(join(repo, "d/value")) && single());
+	assert.equal(git(repo, "log", "--all", "--format=%s", "main", "--", "c").trim(), "", "main's history does not hold it either");
+});
+
+test("promise: a landing killed in line gives up its place, and the next gate ends what it left in the ledger", async () => {
+	const { repo, start, run, rows, add, commit } = inLine({ c: (marks) => `touch '${marks}/c'; sleep 60`, d: beside("d", "c") });
+	const [c, d] = [await start("c"), await start("d")];
+	c.child.kill("SIGKILL");
+	const behind = await d.ended;
+	assert.equal(behind.code, 0, behind.stderr);
+	assert.ok(!existsSync(join(repo, "c")) && existsSync(join(repo, "d/value")));
+	commit(add("in-a"), "a/work");
+	const next = run("land", "in-a");
+	assert.equal(next.status, 0, next.stderr);
+	assert.equal(rows()[0], "c stale");
+});
+
+test("a landing in the same part as one ahead waits for it, then is told to settle", async () => {
+	const { repo, start, env, add, commit } = inLine({ c: (marks) => `touch '${marks}/c'; sleep 2` });
+	const c = await start("c");
+	const dir = add("other-c");
+	mkdirSync(join(dir, "c"));
+	writeFileSync(join(dir, "c/part.json"), JSON.stringify({ name: "c", kind: "runtime", does: "another", check: { command: "true" } }));
+	git(dir, "add", "c/part.json");
+	const tip = commit(dir, "c/more");
+	const child = spawn(process.execPath, [script, "land", "other-c", "--owner"], { cwd: repo, env, stdio: ["ignore", "ignore", "pipe"] });
+	let stderr = "";
+	child.stderr.on("data", (chunk) => (stderr += chunk));
+	const code = await new Promise((resolve) => child.on("exit", resolve));
+	assert.equal((await c.ended).code, 0);
+	assert.equal(code, 1);
+	assert.match(stderr, /other-c and main both changed c: /);
+	assert.equal(git(dir, "rev-parse", "HEAD"), tip);
 });
 
 test("main moved while the checks ran: land starts again on the new main and lands the merge", () => {
@@ -336,12 +493,15 @@ test("the gate runs the workspace's own packages, not the repository's: a packag
 	const { repo, run, add, commit } = world();
 	for (const dir of ["packages/own", "node_modules/@scope", "node_modules/outside"]) mkdirSync(join(repo, dir), { recursive: true });
 	symlinkSync("../../packages/own", join(repo, "node_modules/@scope/own"));
+	mkdirSync(join(repo, "node_modules/.bin"));
+	symlinkSync("../@scope/own/value.txt", join(repo, "node_modules/.bin/own"));
 	writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
 	writeFileSync(join(repo, "packages/own/value.txt"), "old\n");
 	git(repo, "add", ".gitignore", "packages");
 	git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "own package");
 	const dir = add("six");
 	assert.equal(realpathSync(join(dir, "node_modules/@scope/own")), realpathSync(join(dir, "packages/own")));
+	assert.equal(realpathSync(join(dir, "node_modules/.bin/own")), realpathSync(join(dir, "packages/own/value.txt")), "its commands too");
 	assert.equal(realpathSync(join(dir, "node_modules/outside")), realpathSync(join(repo, "node_modules/outside")));
 	writeFileSync(join(dir, "packages/own/value.txt"), "new\n");
 	git(dir, "add", "packages");
@@ -459,7 +619,7 @@ test("ordinary landing publishes the executed guards to the project's map", () =
 	git(repo, 'add', '--', 'structure.json', '.crete/rulebook.json');
 	commit(repo, 'a/value.txt');
 	const dir = add('mapped');
-	const tip = commit(dir, 'a/new.txt');
+	const tip = commit(dir, 'a/README.md');
 	const landed = run('land', 'mapped');
 	assert.equal(landed.status, 0, landed.stderr);
 	assert.match(landed.stdout, /graph: passed \(count not reported\)/);
@@ -528,7 +688,7 @@ test('refusal summaries and crete_work name failed and skipped check stations', 
 	git(repo, 'add', '--', 'structure.json', '.crete/rulebook.json');
 	const before = commit(repo, 'lib/value.txt');
 	const dir = add('failed-layout');
-	commit(dir, 'lib/new.txt');
+	commit(dir, 'lib/README.md');
 	const refused = run('land', 'failed-layout');
 	assert.equal(refused.status, 1);
 	const reason = 'required checks did not pass: check-layout exit 1; check-lib not run: check-layout did not pass';

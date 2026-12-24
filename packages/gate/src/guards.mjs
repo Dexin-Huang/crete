@@ -1,5 +1,9 @@
 // The decision and the guards. `decide` is the only way a proposal can pass: its inputs are the rulebook on the base
 // and the check results, nothing else (no agent's verdict, no proposer's claim).
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gapsOf, isTable, newGaps, promisesIn, readTable, scan, validateTable } from "@crete/structure";
 import * as git from "./git.mjs";
 import { codeOnly, isScript } from "./js-scan.mjs";
 import { DEFAULT_DEFINITIONS, matchesAny, RULEBOOK_PATH, TESTS_CHECK } from "./rulebook.mjs";
@@ -34,15 +38,64 @@ export function decide(rulebook, results) {
 	return { state: "rejected", checks, reason: `required checks did not pass: ${why}` };
 }
 
-/** The changed paths a proposal may change only through `submitRuleChange`: the rulebook and its `protected` globs. */
+/** The changed paths a proposal may change only through `submitRuleChange`: the rulebook, the table in every file that states it, and the rulebook's `protected` globs. */
 export function protectedChanges(changes, rulebook) {
-	const hit = (path) => path === RULEBOOK_PATH || path === "structure.json" || matchesAny(path, rulebook.protected);
+	const hit = (path) => path === RULEBOOK_PATH || isTable(path) || matchesAny(path, rulebook.protected);
 	const found = new Set();
 	for (const change of changes) {
 		if (hit(change.path)) found.add(change.path);
 		if (change.from !== undefined && hit(change.from)) found.add(change.from);
 	}
 	return [...found].sort();
+}
+
+/**
+ * What a candidate does to the promises (rules stated as the titles of the tests that prove them) in the files it
+ * changes: `dropped`, those no changed file states any more, a reworded one among them, a moved one not; and `retested`,
+ * those whose test now reads otherwise. A gate-built revert (`revertOf`, as for testGuard) drops nothing by undoing a promise the reverted
+ * proposal made.
+ */
+export function promiseChanges(repo, base, candidate, changed, { revertOf } = {}) {
+	const paths = [...new Set(changed.flatMap((change) => [change.path, ...(change.from === undefined ? [] : [change.from])]))];
+	const at = (revision) => paths.flatMap((path) => promisesIn(path, git.readFile(repo, revision, path) ?? "").map((found) => ({ path, ...found })));
+	const after = at(candidate);
+	const undone = revertOf === undefined ? undefined : new Set(at(revertOf).map(({ promise }) => promise));
+	const dropped = [];
+	const retested = [];
+	for (const was of at(base)) {
+		const same = after.filter(({ promise }) => promise === was.promise);
+		const kept = same.find(({ test }) => test === was.test) ?? same[0];
+		if (kept === undefined) {
+			if (undone === undefined || undone.has(was.promise)) dropped.push(was);
+			continue;
+		}
+		after.splice(after.indexOf(kept), 1);
+		if (kept.test !== was.test) retested.push(kept);
+	}
+	return { dropped, retested };
+}
+
+/**
+ * The gaps a candidate adds: what does not fit the map (structure's gaps.mjs), of every kind it has more of than its base. Both commits are read, never run, each from its own checkout.
+ */
+export function gapChanges(repo, base, candidate) {
+	const dir = mkdtempSync(join(tmpdir(), "crete-gaps-"));
+	try {
+		git.run(repo, ["clone", "-q", "--shared", "--no-checkout", repo, dir]);
+		const at = (commit) => {
+			git.run(dir, ["checkout", "-q", "--force", "--detach", commit]);
+			if (git.readFile(repo, commit, "structure.json") === null) return undefined;
+			const table = readTable(dir);
+			// An invalid table is the structure check's to refuse.
+			if (validateTable(table).length > 0) return undefined;
+			return gapsOf(table, scan(dir, table));
+		};
+		const before = at(base);
+		const after = at(candidate);
+		return before === undefined || after === undefined ? [] : newGaps(before, after);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 }
 
 const IDENT = /[A-Za-z0-9_$]/;
