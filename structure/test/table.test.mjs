@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { joinTable, readTable, writeTable } from '../table.mjs';
 import { scan } from '../scan.mjs';
+import { fixture } from './fixtures.mjs';
 
 const row = more => ({ does: 'does one thing', kind: 'runtime', consumes: [], produces: [], imports: { runtime: [], test: [] }, launches: [], external: { runtime: [], test: [] }, readers: ['node'], ...more });
 const central = more => ({ version: 1, pieceRoots: [], testPaths: ['**/test/**'], contractRoots: ['README.md'], artifacts: { ask: { meaning: 'a question', contract: 'README.md' } }, inputs: ['ask'], deliverables: [], pieces: {}, exceptions: [], ...more });
@@ -57,6 +58,31 @@ test('promise: adding a part writes to its own folder only', t => {
   assert.deepEqual(json(dir, 'orders/part.json').artifacts, { order: { meaning: 'an order', contract: 'README.md' } });
   const sorted = value => ({ ...value, deliverables: [...value.deliverables].sort() });
   assert.deepEqual(sorted(readTable(dir)), sorted(table));
+});
+
+test('promise: split loses no part: the row of one among the tests stays in structure.json', t => {
+  const { name, artifacts, deliverables, ...own } = stock;
+  const unit = row({ paths: ['tests/**'], kind: 'check', guards: ['stock'], command: 'true' });
+  const whole = central({ testPaths: ['tests/**'], pieces: { stock: { ...own, paths: ['stock/**'] }, unit }, artifacts: { ...central().artifacts, ...artifacts }, deliverables });
+  const dir = project(t, { 'structure.json': whole, 'stock/index.mjs': '', 'tests/a.mjs': '' });
+  const before = readTable(dir);
+  assert.deepEqual(writeTable(dir, before, { split: true }), ['structure.json', 'stock/part.json']);
+  assert.deepEqual(json(dir, 'structure.json').pieces, { unit });
+  assert.deepEqual(Object.keys(readTable(dir).pieces).sort(), ['stock', 'unit']);
+});
+
+test('a shape goes to the folder of the part that defines it, also when the part is named by its path', t => {
+  const { name, ...own } = stock;
+  const dir = project(t, { 'structure.json': central(), 'kernel/stock/part.json': { name: 'kernel/stock', ...own }, 'kernel/stock/index.mjs': '' }), table = readTable(dir);
+  table.shapes = { 'stock::Order': { id: 'u8' }, 'elsewhere::Thing': { id: 'u8' } };
+  assert.deepEqual(writeTable(dir, table), ['structure.json', 'kernel/stock/part.json']);
+  assert.deepEqual(json(dir, 'kernel/stock/part.json').shapes, { 'stock::Order': { id: 'u8' } });
+  assert.deepEqual(json(dir, 'structure.json').shapes, { 'elsewhere::Thing': { id: 'u8' } });
+});
+
+test('a part in any language may keep its row in its folder', t => {
+  const { dir, table } = fixture(t, { 'packages/a/index.mjs': '', 'packages/a/part.json': '{}', 'packages/a/other.json': '{}' }, table => { table.pieces.a.readers = ['rust']; });
+  assert.deepEqual(scan(dir, table).problems.filter(problem => problem.includes('reader')).sort(), ['packages/a/index.mjs: no assigned reader for supported file', 'packages/a/other.json: no assigned reader for supported file']);
 });
 
 test('a project that keeps one file keeps it, until split moves each row home and changes nothing', t => {

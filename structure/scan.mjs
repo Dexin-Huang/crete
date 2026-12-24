@@ -6,6 +6,7 @@ import { createReaders } from './readers/index.mjs';
 import { validateTable } from './schema.mjs';
 import { checkFlows } from './flows.mjs';
 import { pieceFolders, ownersOf } from './folders.mjs';
+import { isPart } from './table.mjs';
 import { checkPurity } from './purity.mjs';
 import { shapeFindings } from './shapes.mjs';
 import { promisesIn } from './promises.mjs';
@@ -78,6 +79,8 @@ export function scan(root, table, registered) {
     if (foundOwners.length !== 1) { problems.push(`${file}: expected one owner, found ${foundOwners.length}`); continue; }
     const row = table.pieces[foundOwners[0]];
     const assigned = supported.filter(reader => (row.readers).includes(reader.name));
+    // The map's own file says nothing of what its part is written in.
+    if (!assigned.length && isPart(file)) { outsideCoverage.push(file); continue; }
     if (!assigned.length) { problems.push(`${file}: no assigned reader for supported file`); continue; }
     covered.push(file);
     const source = text(file);

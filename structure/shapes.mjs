@@ -59,12 +59,13 @@ export function shapeFindings(table, { shapes, databases }) {
   return found;
 }
 
-// The table with every shape as the code has it now. An artifact without a `type` gets one when its contract file
-// defines exactly one type of its name (`run-request`: `RunRequest`); the rest are named by hand.
+// The table with every shape as the code has it now. In a table that names no `type` yet, an artifact gets one when its
+// contract file defines exactly one type of its name (`run-request`: `RunRequest`); every other is named by hand, so
+// recording one change never brings in shapes nobody asked for.
 export function record(table, { shapes, databases }) {
   const next = structuredClone(table);
-  for (const [name, artifact] of Object.entries(next.artifacts)) {
-    if (artifact.type !== undefined) continue;
+  const first = Object.values(next.artifacts).every(({ type }) => type === undefined);
+  if (first) for (const [name, artifact] of Object.entries(next.artifacts)) {
     const named = Object.keys(shapes).filter(type => shapes[type].file === artifact.contract && kebab(type.split('::').at(-1)) === name);
     if (named.length === 1) artifact.type = named[0];
   }

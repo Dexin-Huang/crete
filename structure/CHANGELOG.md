@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.1 (2026-12-24)
+
+- `structure split` leaves the rows of parts under `testPaths` in `structure.json`. It moved them to a `part.json` there,
+  which is never read, so those parts left the map.
+- A part whose readers read no JSON, such as a Rust one, may keep its row in its folder. `check` refused its `part.json`.
+- `structure record` names artifact types by itself only in a table that names none, so recording one changed field no
+  longer brings in others. A new shape goes to the folder of the part that defines it, also when the part is named by its path.
+
 ## 1.6.0 (2026-12-24)
 
 Upgrading: an arrow turns solid only when its artifact names its `type`, so a table that names none shows every one as

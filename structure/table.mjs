@@ -64,7 +64,8 @@ export function writeTable(root, table, { split = false } = {}) {
   const before = parse(TABLE, text(TABLE)), rows = parts.map(file => parse(file, text(file)));
   const own = new Map(Object.entries(table.pieces).flatMap(([name, row]) => {
     const folder = pieceFolder(row.paths), file = `${folder}/${PART}`;
-    const there = parts.includes(file) || folder !== '.' && (split || parts.length > 0 && !Object.hasOwn(before.pieces, name));
+    // A `part.json` among the tests is a fixture: the row of a part there stays in the whole table.
+    const there = parts.includes(file) || folder !== '.' && !matches(file, table.testPaths) && (split || parts.length > 0 && !Object.hasOwn(before.pieces, name));
     return there ? [[name, { file, folder }]] : [];
   }));
   // The one part a new thing belongs to: an artifact to its only producer, a shape to the part that defines it.
@@ -72,7 +73,11 @@ export function writeTable(root, table, { split = false } = {}) {
   const users = (key, artifact) => Object.keys(table.pieces).filter(name => table.pieces[name][key].includes(artifact));
   const home = {
     artifacts: artifact => only(users('produces', artifact)),
-    shapes: shape => only([shape.slice(0, Math.max(0, shape.search(/[.:]/)))].filter(Boolean)),
+    // `contracts::Order` is defined by the part `contracts`, or the one whose folder ends in that name.
+    shapes: shape => {
+      const crate = shape.slice(0, Math.max(0, shape.search(/[.:]/)));
+      return Object.hasOwn(table.pieces, crate) ? only([crate]) : only([...folders].filter(([, folder]) => folder.split('/').at(-1) === crate).map(([name]) => name));
+    },
     deliverables: artifact => only(users('produces', artifact)),
     inputs: artifact => only(users('consumes', artifact)),
     exceptions: item => only(item.kind === 'dead-station' ? [item.piece] : ownersOf(item.file, folders)),

@@ -37,6 +37,21 @@ test('record fills the shapes of an artifact\'s type, the types inside it, and t
   assert.deepEqual(scan(dir, table).problems, []);
 });
 
+test('record names types by itself only in a table that names none', t => {
+  const files = { 'contracts/output.ts': 'export interface Output { total: number }\n', 'packages/a/order.ts': 'export interface Order { id: string }\n' };
+  const start = type => fixture(t, files, table => {
+    table.pieces.a.paths = ['packages/a/**'];
+    table.pieces.contracts = { ...structuredClone(table.pieces.a), paths: ['contracts/**'], consumes: ['input'], produces: ['output'] };
+    table.artifacts.output.contract = 'contracts/output.ts';
+    if (type) table.artifacts.middle.type = type;
+  });
+  const none = start(), some = start('a::Order');
+  assert.equal(record(none.table, none.result).artifacts.output.type, 'contracts::Output');
+  const next = record(some.table, some.result);
+  assert.equal(next.artifacts.output.type, undefined);
+  assert.deepEqual(Object.keys(next.shapes), ['a::Order']);
+});
+
 test('code that no longer has an approved shape fails the check, each difference named', t => {
   const { now } = shop(t);
   // The field an agent changed is in a type inside the one the artifact names.

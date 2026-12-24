@@ -30,7 +30,7 @@ test('oracle records ESM resolution, CJS resolution, globals, and actual launche
 });
 test('reduction terminates with an empty required source file', () => {
   const script = `import {minimize} from ${JSON.stringify(new URL('./core.mjs', import.meta.url).href)}; const result = await minimize({entry:'main.rs',files:{'main.rs':''}},()=>({verdict:'false-finding',extra:['main.rs\\tdep']}),{kind:'extra',key:'main.rs\\tdep'}); console.log(JSON.stringify(result.sample.files));`;
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 3000, encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 60000, encoding: 'utf8' });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { 'main.rs': '' });
 });

@@ -5,8 +5,8 @@ It reports ownership, dependency, artifact-flow, liveness, and coverage findings
 and draws the same graph as Mermaid. It parses source without executing project
 code or the check commands in the table.
 
-Package version 1.6.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
-See [changes in 1.6.0](CHANGELOG.md).
+Package version 1.6.1. Schema version 1. Requires Node >=22.19 and Git. MIT license.
+See [changes in 1.6.1](CHANGELOG.md).
 
 ## Install and run
 
@@ -21,7 +21,7 @@ npm pack ./structure --pack-destination /tmp
 In the consuming project:
 
 ```sh
-npm install --save-dev --save-exact /tmp/crete-structure-1.6.0.tgz
+npm install --save-dev --save-exact /tmp/crete-structure-1.6.1.tgz
 npx --no-install structure check
 ```
 
@@ -142,9 +142,9 @@ as `<folder>/part.json`: `name`, and the fields of a row but for `paths`, which 
 the `artifacts`, `shapes`, `inputs`, `deliverables` and `exceptions` that are about this part alone. `structure.json` keeps
 the rest. There is still one table: the two are joined before anything is checked, and stating one name twice is an error.
 
-`structure split` moves every row of a table into its folder, except the row of the whole repository (`**`). From then on
-`apply-proposal` and `record` write to the file a thing is stated in, and a new part's row goes to its folder. A `part.json`
-under the table's `testPaths` is a fixture and is not read. Crete's gate protects every `part.json` as it does
+`structure split` moves every row of a table into its folder, except the row of the whole repository (`**`) and those of
+parts under the table's `testPaths`. From then on `apply-proposal` and `record` write to the file a thing is stated in, and
+a new part's row goes to its folder. A `part.json` under `testPaths` is a fixture and is not read. Crete's gate protects every `part.json` as it does
 `structure.json`.
 
 ## Table reference
@@ -590,8 +590,9 @@ the code:
 ```
 
 `structure record` writes all of it from the code as it is now and prints each shape it changed; landing that table is
-the owner approving it. It names an artifact's `type` itself when the artifact's contract file defines exactly one type
-of its name (`run-request`: `RunRequest`); name the others by hand and record again. Without a `type` or a `database`
+the owner approving it. In a table that names no `type` yet, it names an artifact's itself when the artifact's contract
+file defines exactly one type of its name (`run-request`: `RunRequest`); name the others by hand and record again. Name
+the types that cross between parts, not a part's own state: every field recorded must then be recorded again to change. Without a `type` or a `database`
 nothing is compared, and `draft --diff` names each piece that creates tables the table does not hold.
 
 - **Types** are Rust structs, enums and aliases (`crate::module::Name`), TypeScript interfaces, aliases, enums and
