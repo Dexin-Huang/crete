@@ -5,8 +5,8 @@ It reports ownership, dependency, artifact-flow, liveness, and coverage findings
 and draws the same graph as Mermaid. It parses source without executing project
 code or the check commands in the table.
 
-Package version 1.6.1. Schema version 1. Requires Node >=22.19 and Git. MIT license.
-See [changes in 1.6.1](CHANGELOG.md).
+Package version 1.7.0. Schema version 1. Requires Node >=22.19 and Git. MIT license.
+See [changes in 1.7.0](CHANGELOG.md).
 
 ## Install and run
 
@@ -21,7 +21,7 @@ npm pack ./structure --pack-destination /tmp
 In the consuming project:
 
 ```sh
-npm install --save-dev --save-exact /tmp/crete-structure-1.6.1.tgz
+npm install --save-dev --save-exact /tmp/crete-structure-1.7.0.tgz
 npx --no-install structure check
 ```
 
@@ -57,14 +57,16 @@ file count, followed by the outside-coverage count. The other two print the
 inventory. "Tracked files outside dependency coverage" are tracked files whose imports and launches no enabled language reader checks; `inventory` lists their paths.
 
 `gaps` holds every file against the table and lists what does not fit, by kind in the
-order to clean up: breaks (`broken`), breaks an exception allows (`excused`), files git
+order to clean up: breaks (`broken`), breaks an exception allows (`excused`), permissions
+no code the checker reads uses (`unused`), files git
 neither tracks nor ignores (`stray`), tracked files that nothing which itself belongs uses, names or reads (`loose`),
 code in a language no reader reads (`unread`), runtime loads and launches the checker
 cannot follow (`computed`), pieces that use each other with no artifact between them
 (`unnamed`), and pieces with no check (`unwatched`). `loose` goes by the words of the
 repository, so look before deleting. With no `structure.json` the code is held to the table
 `draft` would print, and nothing is written. It exits 0 whatever it finds; `check` prints
-the totals.
+the totals. Crete's gate refuses a change that adds any but `unused`: taking a permission away
+changes the table, and removing code must not need the owner.
 
 `descriptions` lists the parts whose `does` line is worth rereading. A sentence cannot be
 checked by a tool, so this measures the part: it is listed when what it takes, gives, uses, runs or
@@ -485,6 +487,25 @@ choose registry versions, or support Edition 2015 resolution. A missing edition,
 inherited workspace edition, defaults to 2015. Uncertain supported forms are findings. Cargo
 and project-specific Rust checks remain necessary.
 
+### Python
+
+Name `python` in a piece's `readers` to have its `.py` files read. Until then they are listed as `unread`, so a project
+that upgrades is not refused for code it already had. No Python is run and no environment is looked at.
+
+- **Imports** are found as Python would find them, from the file's folder, the folder above its package, the folders
+  `sys.path.insert`, `append` and `extend` add in the file or its piece, each folder with a `pyproject.toml`,
+  `setup.py` or `setup.cfg` and its `src`, and the root. A module found in the repository is an `import`; one inside a
+  package of the repository that is not there is `untracked`; any other is `external`, by its first name. The standard
+  library is neither. `importlib.import_module`, `__import__` and `runpy` count when their argument is a plain string or path.
+- **Programs** started through `subprocess`, `os` or `asyncio` are `external-program`, and a script of the repository they
+  run (`python x.py`, `python -m x`, `node x.mjs`) is a `launch`. Paths built from `__file__` with `os.path` or
+  `pathlib`, and names assigned once, are followed within a file.
+- **What is decided only while running** is `computed`: a program or a `sys.path` folder the source does not settle, and
+  syntax the grammar does not know.
+- **Functions** are listed with their signature and the first sentence of their docstring: those at the top of a module
+  and the methods of its classes whose names do not start with `_`. Their types are not resolved, so a wire into or out of
+  Python is never confirmed. Strings that hold SQL are read as in the other languages.
+
 ### Public pins and `does` markers
 
 `scan` returns `pins` beside `edges`. A pin describes one public function signature:
@@ -618,6 +639,7 @@ can instead receive an explicit registry. A reader has this shape:
 {
 	name: 'language',
 	files: ['**/*.ext'],
+	optional: true,                // optional: files of a piece that does not name the reader stay unread
 	manifests: ['**/manifest.ext'], // optional
 	setup(manifests, paths) {},    // optional
 	edges(file, text) { return [{ kind: 'import', to: 'src/target.ext' }]; },
@@ -643,8 +665,8 @@ tracked path or detail is treated as external. Reader diagnostic kinds from the
 exception list are also accepted and use the same permission and exception rules. Duplicate
 normalized edges are removed.
 
-The built-in Node reader is constructed by `createNodeReader(context)`; Rust
-exports an object. Registry context provides the root path, folders, pieces,
+The built-in Node and Python readers are constructed by `createNodeReader(context)` and
+`createPythonReader(context)`; Rust exports an object. Registry context provides the root path, folders, pieces,
 owner lookup, ignored nested module paths, and `launchFiles`. These are scan data, not permission
 to perform filesystem I/O. Neither reader is exported as a package subpath.
 

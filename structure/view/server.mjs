@@ -18,7 +18,7 @@ import { git as gitIn, storeOf, changedSince as changedIn, historyOf } from './r
 import { inside } from './inside.mjs';
 import { roads } from './roads.mjs';
 import { work as workIn, workByPiece } from './work.mjs';
-import { readProposals, measure, proposedPage } from './proposals.mjs';
+import { addedData, readProposals, measure, proposedPage } from './proposals.mjs';
 
 const TIMEOUT_MS = 30 * 60 * 1000;
 const TAIL = 8000;
@@ -157,7 +157,7 @@ const server = createServer((request, response) => {
       const folder = url.searchParams.get('folder') ?? '.', state = { results, stale, running, work, expand: (url.searchParams.get('expand') ?? '').split(',').filter(Boolean) };
       const name = url.searchParams.get('proposal'), proposal = name && readProposals(root).find(item => item.name === name);
       if (name && !proposal?.proposal) throw new Error(`no readable proposal ${name}`);
-      const shown = proposal ? { proposal: { name, ...proposals().find(item => item.name === name) }, ...proposedPage(root, table, inventory, proposal.proposal, folder, state) } : page(table, inventory, folder, state);
+      const shown = proposal ? { proposal: { name, ...proposals().find(item => item.name === name), adds: addedData(table, proposal.proposal) }, ...proposedPage(root, table, inventory, proposal.proposal, folder, state) } : page(table, inventory, folder, state);
       const body = { repo: basename(root), head, runsChecks, outdated, proposals: proposals().map(({ name, status }) => ({ name, status })), ...shown };
       response.writeHead(200, { 'content-type': 'application/json' });
       return response.end(JSON.stringify(body));

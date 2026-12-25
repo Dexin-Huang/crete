@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.0 (2026-12-25)
+
+Upgrading: nothing to change. To put Python on the map, name `python` in the `readers` of each part that has some, then
+add what `check` reports it uses.
+
+- A plan shown in the view stands out: everything it does not add goes faint, its new wires say what they carry, and the
+  panel lists that data in the table's own words, with who gives and who takes it.
+- Python is read: a part that names `python` in its `readers` has its imports, the programs and scripts it starts, its
+  functions with their docstrings and its SQL on the map. Until a part names it, its Python stays `unread`, so upgrading
+  breaks nothing. `draft` names it, and finds a station by its `pyproject.toml`.
+- `structure gaps` and `check` count the permissions no code uses (`unused`), which only `draft --diff` listed. Crete's
+  gate does not refuse them.
+- `check` counts the files git neither tracks nor ignores (`stray`), as `gaps` does.
+
 ## 1.6.1 (2026-12-24)
 
 - `structure split` leaves the rows of parts under `testPaths` in `structure.json`. It moved them to a `part.json` there,

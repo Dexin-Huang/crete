@@ -114,7 +114,7 @@ function main(args = process.argv.slice(2)) {
     if (command === 'scan' || command === 'inventory') console.log(JSON.stringify(inventory, null, 2));
     else {
       console.log(inventory.problems.join('\n') || `Structure: ${inventory.files.length} files checked`);
-      const { kinds } = gapReport(gapsOf(table, inventory).filter(({ kind }) => kind !== 'broken'));
+      const { kinds } = gapReport(gapsOf(table, inventory, strays(root)).filter(({ kind }) => kind !== 'broken'));
       if (kinds.length) console.log(`Does not fit: ${kinds.map(({ kind, count }) => `${count} ${kind}`).join(', ')}; structure gaps lists them`);
       console.log(`${inventory.outsideCoverage.length} tracked files outside dependency coverage; use inventory for paths`);
     }

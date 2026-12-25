@@ -6,12 +6,13 @@
     "selftest": "node cli.mjs selftest"
   },
   "dependencies": {
+    "@lezer/python": "1.1.22",
     "@lezer/rust": "1.0.3",
     "minimatch": "11.0.19",
-    "typescript": "5.9.3",
-    "smol-toml": "1.9.0"
+    "smol-toml": "1.9.0",
+    "typescript": "5.9.3"
   },
-  "version": "1.6.1",
+  "version": "1.7.0",
   "license": "MIT",
   "description": "Tracked-file ownership, dependency policies, artifact flows and structure diagrams",
   "engines": {
@@ -37,7 +38,8 @@
     "flows.mjs",
     "folders.mjs",
     "globs.mjs",
-    "draw.mjs","draft.mjs",
+    "draw.mjs",
+    "draft.mjs",
     "promises.mjs",
     "gaps.mjs",
     "described.mjs",

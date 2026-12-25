@@ -73,7 +73,7 @@ export function scan(root, table, registered) {
   const outsideCoverage = [], covered = [];
   for (const file of files) {
     if (file.endsWith('.sql') && !/\bdown\.sql$/.test(file) && owner(file) && phase(file, table.pieces[owner(file)]) === 'runtime') readTables(text(file), databases[owner(file)] ??= {}, { migration: true });
-    const supported = readers.filter(reader => matches(file, reader.files));
+    const supported = readers.filter(reader => matches(file, reader.files) && (!reader.optional || table.pieces[owner(file)]?.readers.includes(reader.name)));
     if (!supported.length) { outsideCoverage.push(file); continue; }
     const foundOwners = owners(file);
     if (foundOwners.length !== 1) { problems.push(`${file}: expected one owner, found ${foundOwners.length}`); continue; }

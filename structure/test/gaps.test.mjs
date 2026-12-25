@@ -78,6 +78,23 @@ test('a change adds a gap when its kind grew, not when one moved', () => {
   assert.deepEqual(newGaps(at('unread', 'a.py'), at('unread', 'a.py', 'b.py')), at('unread', 'b.py'));
   assert.deepEqual(newGaps(at('unread', 'a.py', 'b.py'), [...at('unread', 'a.py'), ...at('loose', 'x')]), at('loose', 'x'));
   assert.deepEqual(newGaps([], at('broken', 'x')), []);
+  assert.deepEqual(newGaps([], at('unused', 'x')), [], 'removing the last use of a permission must not need the owner');
+});
+
+test('a permission no code uses is a gap, and check counts it and the files git does not know', t => {
+  const { result, table, dir } = fixture(t, { 'packages/a/index.mjs': `import '../b/index.mjs';\n` }, table => {
+    Object.assign(table.pieces.a, { imports: { runtime: ['b'], test: ['b'] }, launches: ['b'], tables: ['b.orders'] });
+    table.pieces.b.imports.runtime = ['*'];
+  });
+  assert.deepEqual(gapsOf(table, result).filter(({ kind }) => kind === 'unused').map(({ part, where }) => [part, where]), [
+    ['a', 'table allows starting b, the checker sees no code doing it'],
+    ['a', 'table allows touching b.orders, the checker sees no SQL doing it'],
+    ['a', 'table allows using b (test), the checker sees no code doing it'],
+  ]);
+  writeFileSync(join(dir, 'structure.json'), JSON.stringify(table));
+  writeFileSync(join(dir, '.gitignore'), 'structure.json\n.gitignore\n');
+  writeFileSync(join(dir, 'packages/b/new.txt'), 'x');
+  assert.match(spawnSync(process.execPath, [cli, 'check', dir], { encoding: 'utf8' }).stdout, /Does not fit: 3 unused, 1 stray/);
 });
 
 test('structure gaps holds a project with no table to the one its code drafts, and writes nothing', t => {

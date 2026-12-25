@@ -69,8 +69,8 @@ cause and land again; never weaken a check or a test to get through.
 ### Gaps: leave no mess
 
 Every file belongs somewhere on the map. `crete_gaps` lists what does not fit: left-over files nothing that belongs uses, code the
-checker cannot read or follow, excused breaks, parts with no check, links with no data named. The gate refuses a change
-that adds any, so delete your scratch files and one-off scripts before you land. One that must stay is the owner's
+checker cannot read or follow, excused breaks, parts with no check, links with no data named, permissions no code uses. The gate refuses a change
+that adds any but the last, so delete your scratch files and one-off scripts before you land. One that must stay is the owner's
 decision (section 3).
 
 Asked to clean a project up, or new to one, work down the list, one part and one kind per landing. With no

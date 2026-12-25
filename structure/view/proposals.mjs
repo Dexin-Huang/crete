@@ -91,6 +91,15 @@ export function measure(root, table, proposal, { results = {}, stale = new Set()
   return { status, ...(proposal.why && { why: proposal.why }), items, checks, problems };
 }
 
+// The data a plan newly passes between parts: what it is, who gives it and who takes it.
+export function addedData(table, proposal) {
+  const merged = apply(table, proposal), rows = table => Object.entries(table.pieces), had = new Set(rows(table).flatMap(([name, row]) => [...row.produces.map(item => `${name} gives ${item}`), ...row.consumes.map(item => `${name} takes ${item}`)]));
+  return Object.entries(merged.artifacts).flatMap(([name, { meaning }]) => {
+    const from = rows(merged).filter(([, row]) => row.produces.includes(name)).map(([part]) => part), to = rows(merged).filter(([, row]) => row.consumes.includes(name)).map(([part]) => part);
+    return [...from.map(part => `${part} gives ${name}`), ...to.map(part => `${part} takes ${name}`)].some(item => !had.has(item)) && from.length && to.length ? [{ name, meaning, from, to }] : [];
+  });
+}
+
 // A page with a proposal laid over it: the page of the table with the proposal applied, its boxes marked `proposed`
 // (new) and the boxes it removes kept and marked `removed`, and on each arrow the data names the proposal adds.
 export function proposedPage(root, table, inventory, proposal, folder, state = {}) {

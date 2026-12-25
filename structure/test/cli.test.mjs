@@ -63,7 +63,7 @@ test('check and inventory run against cwd, positional root, or --root', t => {
   for (const [cwd, args] of [[dir, ['check']], [packageRoot, ['check', dir]], [packageRoot, ['check', '--root', dir]]]) {
     const result = run(cwd, ...args);
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    assert.equal(result.stdout, 'Structure: 2 files checked\nDoes not fit: 2 unwatched; structure gaps lists them\n1 tracked files outside dependency coverage; use inventory for paths\n');
+    assert.equal(result.stdout, 'Structure: 2 files checked\nDoes not fit: 1 stray, 2 unwatched; structure gaps lists them\n1 tracked files outside dependency coverage; use inventory for paths\n');
   }
   for (const args of [['scan', '--json'], ['inventory']]) {
     const result = run(dir, ...args);
@@ -81,7 +81,7 @@ test('CLI distinguishes findings, invalid invocation and unreadable input', t =>
   for (const args of [['check'], ['scan', '--json'], ['inventory']]) {
     const result = run(dir, ...args);
     assert.equal(result.status, 1);
-    if (args[0] === 'check') assert.equal(result.stdout, 'packages/a/index.mjs (runtime): import -> b [packages/b/index.mjs]\nDoes not fit: 2 unwatched; structure gaps lists them\n1 tracked files outside dependency coverage; use inventory for paths\n');
+    if (args[0] === 'check') assert.equal(result.stdout, 'packages/a/index.mjs (runtime): import -> b [packages/b/index.mjs]\nDoes not fit: 1 stray, 2 unwatched; structure gaps lists them\n1 tracked files outside dependency coverage; use inventory for paths\n');
     else assert.deepEqual(JSON.parse(result.stdout).problems, ['packages/a/index.mjs (runtime): import -> b [packages/b/index.mjs]']);
   }
   for (const args of [[], ['unknown'], ['check', '--wat'], ['check', '--json'], ['draw', '--level', '0'], ['scan'], ['selftest', '--focus', 'x'], ['check', dir, '--root', dir]]) {

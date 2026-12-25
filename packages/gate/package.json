@@ -20,6 +20,6 @@
   },
   "dependencies": {
     "@crete/protocol": "0.1.0",
-    "@crete/structure": "1.6.1"
+    "@crete/structure": "1.7.0"
   }
 }

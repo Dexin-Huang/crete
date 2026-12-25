@@ -107,6 +107,7 @@
       "external": {
         "runtime": [
           "minimatch",
+          "@lezer/python",
           "@lezer/rust",
           "smol-toml",
           "typescript"
@@ -168,7 +169,7 @@
       ]
     },
     "structure-readers": {
-      "does": "reads Rust, TypeScript, JavaScript and SQL files into links, public functions, data shapes and tables",
+      "does": "reads Rust, TypeScript, JavaScript, Python and SQL files into links, public functions, data shapes and tables",
       "paths": [
         "structure/readers/**"
       ],
@@ -194,6 +195,7 @@
       "external": {
         "runtime": [
           "typescript",
+          "@lezer/python",
           "@lezer/rust",
           "smol-toml"
         ],

@@ -10,9 +10,9 @@ const segments = folder => folder === '.' ? [] : folder.split('/');
 // What kind of part a block is, from what the checker measured it uses: outside libraries and launched programs.
 // A library's meaning is this fixed list; a block none of it applies to is a plain part, never a guess.
 const SCREEN = /^(three|react|react-dom|@earendil-works\/pi-tui|ratatui|bevy|egui|eframe|@excalidraw\/excalidraw|pixi\.js|wgpu|winit)(\/|$)/;
-const MODEL = /^(@earendil-works\/pi-ai|@anthropic-ai\/sdk|openai|@google\/genai|async-openai)(\/|$)/;
-const SERVICE = /^(axum|hyper|actix-web|warp|express|fastify|koa|ws)(\/|$)/;
-const STORAGE = /^(rusqlite|sqlx|diesel|sea-orm|redb|sled|rocksdb|heed|lmdb|tokio-postgres|postgres|mongodb|redis|ioredis|duckdb|better-sqlite3|sqlite3|node:sqlite|pg|mysql2|@prisma\/client|drizzle-orm|knex|level)(\/|$)/;
+const MODEL = /^(@earendil-works\/pi-ai|@anthropic-ai\/sdk|openai|anthropic|@google\/genai|async-openai)(\/|$)/;
+const SERVICE = /^(axum|hyper|actix-web|warp|express|fastify|koa|ws|flask|fastapi|django|aiohttp)(\/|$)/;
+const STORAGE = /^(rusqlite|sqlx|diesel|sea-orm|redb|sled|rocksdb|heed|lmdb|tokio-postgres|postgres|mongodb|redis|ioredis|duckdb|better-sqlite3|sqlite3|node:sqlite|pg|mysql2|@prisma\/client|drizzle-orm|knex|level|psycopg|psycopg2|sqlalchemy|pymongo)(\/|$)/;
 // A block that creates database tables keeps data, whichever library it opens them with (`keeps`).
 export function kindOf(rows, keeps = false) {
   const blocks = rows.filter(row => !isCheck(row));

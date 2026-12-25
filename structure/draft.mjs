@@ -5,10 +5,11 @@ import { readTracked } from './tracked.mjs';
 import { scan } from './scan.mjs';
 import { pieceFolders } from './folders.mjs';
 import { matches } from './globs.mjs';
+import { unusedPermissions } from './gaps.mjs';
 import { validateTable } from './schema.mjs';
 
 const TEST_PATHS = ['**/test/**', '**/tests/**', '**/fixtures/**', '**/benches/**', '**/*.test.*', '**/*.spec.*'];
-const READERS = { node: ['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}', '**/package.json'], rust: ['**/*.rs', '**/Cargo.toml'] };
+const READERS = { node: ['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}', '**/package.json'], rust: ['**/*.rs', '**/Cargo.toml'], python: ['**/*.py'] };
 const COMPUTED = 'found by draft: a computed import or launch; say why it is needed';
 
 // A station is a folder whose manifest names a package; the root holds everything else.
@@ -28,6 +29,9 @@ function stations(root, files) {
     } else if (base === 'package.json') {
       const name = JSON.parse(readFileSync(path.join(root, file), 'utf8')).name;
       if (name) add(folder, name, 'node');
+    } else if (base === 'pyproject.toml') {
+      const { project, tool } = parse(readFileSync(path.join(root, file), 'utf8')), name = project?.name ?? tool?.poetry?.name;
+      if (name) add(folder, name, 'python');
     }
   }
   if (!found.has('.')) found.set('.', { name: path.basename(root), readers: new Set(), names: [] });
@@ -98,20 +102,7 @@ export function diff(root, table) {
   root = realpathSync(root);
   const { edges, problems, databases } = scan(root, table);
   const lines = problems.filter(line => /\): (import|launch|table) -> /.test(line));
-  const used = new Set(edges.map(edge => `${edge.from} ${edge.kind} ${edge.phase} ${edge.target}`));
-  const usedAnyPhase = new Set(edges.map(edge => `${edge.from} ${edge.kind} ${edge.target}`));
-  const target = item => typeof item === 'string' ? item : item.piece;
-  for (const [name, row] of Object.entries(table.pieces)) {
-    for (const phase of ['runtime', 'test']) for (const item of row.imports[phase]) {
-      if (item !== '*' && !used.has(`${name} import ${phase} ${target(item)}`)) lines.push(`${name}: table allows using ${target(item)} (${phase}), the checker sees no code doing it`);
-    }
-    for (const item of row.launches) {
-      if (item !== '*' && !usedAnyPhase.has(`${name} launch ${target(item)}`)) lines.push(`${name}: table allows starting ${target(item)}, the checker sees no code doing it`);
-    }
-  }
-  for (const [name, row] of Object.entries(table.pieces)) for (const item of row.tables ?? []) {
-    if (!edges.some(edge => edge.kind === 'table' && edge.from === name && matches(`${edge.target}.${edge.detail}`, [item]))) lines.push(`${name}: table allows touching ${item}, the checker sees no SQL doing it`);
-  }
+  for (const { part, where } of unusedPermissions(table, edges)) lines.push(`${part}: ${where}`);
   for (const name of Object.keys(databases)) if (!table.pieces[name].database) lines.push(`${name}: creates database tables (${Object.keys(databases[name]).join(', ')}) the table does not hold; run structure record`);
   const folders = new Set(pieceFolders(table).values());
   for (const { folder, name } of stations(root, readTracked(root).files)) {

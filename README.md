@@ -12,7 +12,7 @@ node "$CRETE/structure/view/server.mjs" "$PROJECT"    # then open http://127.0.0
 
 The map is read from the table and the code, never drawn by hand, and follows `main` live. Each box is a folder: data comes in, the box transforms it, data goes out. Click a box for its API, every function other code can call and what its author says it does. Double-click a folder to see inside it. Green passed its checks, red failed one, grey is not measured yet. It needs a `structure.json`, which the next section drafts for you, and network access for the drawing libraries. Agents read the same map over MCP (`node "$CRETE/structure/view/mcp.mjs" "$PROJECT"`); see [the view](structure/view/README.md).
 
-Two commands work on any Rust, TypeScript or JavaScript repository, before it has a `structure.json`:
+Two commands work on any Rust, TypeScript, JavaScript or Python repository, before it has a `structure.json`:
 
 ```sh
 node "$CRETE/structure/view/mcp.mjs" "$PROJECT" --print crete_brief    # the whole project on one short page, for an agent

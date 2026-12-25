@@ -122,7 +122,7 @@ function wires() {
   for (const { id, side, names, boxes } of ports()) for (const folder of boxes) out.push({ ...(side === 'in' ? { from: id, to: folder } : { from: folder, to: id }), names, port: true, proposed: proposed.has(folder) });
   for (const { from, to, labels, confirmed, proposed = [] } of data.arrows) {
     const names = labels.filter(label => !codeLabel(label));
-    if (names.length) out.push({ from, to, names, confirmed: names.every(name => confirmed.includes(name)), proposed: names.some(name => proposed.includes(name)) });
+    if (names.length) out.push({ from, to, names, confirmed: names.every(name => confirmed.includes(name)), proposed: names.some(name => proposed.includes(name)), plan: names.filter(name => proposed.includes(name)) });
   }
   return out;
 }
@@ -133,7 +133,7 @@ function calm(edges) {
   const out = [];
   for (const edge of edges) {
     const back = !edge.port && out.find(other => !other.port && other.from === edge.to && other.to === edge.from);
-    if (back) Object.assign(back, { both: true, names: unique([...back.names, ...edge.names]), confirmed: back.confirmed && edge.confirmed, proposed: back.proposed || edge.proposed });
+    if (back) Object.assign(back, { both: true, names: unique([...back.names, ...edge.names]), confirmed: back.confirmed && edge.confirmed, proposed: back.proposed || edge.proposed, plan: unique([...back.plan, ...edge.plan]) });
     else out.push({ ...edge });
   }
   return out;
@@ -265,18 +265,21 @@ function elements() {
   const front = [];
   for (const edge of placed.edges) {
     const on = focused() && lit(edge);
+    // While a plan is laid over the page and nothing is followed, what the plan does not add steps back.
+    const back = data.proposal && !focused() && !edge.proposed;
     const [first] = edge.points;
     const arrow = {
       type: 'arrow', x: first.x, y: first.y, points: edge.points.map(point => [point.x - first.x, point.y - first.y]),
       strokeColor: on ? TRACE : edge.proposed ? PLAN : INK, strokeWidth: on || edge.proposed ? 3 : 1.5, strokeStyle: edge.port || edge.confirmed ? 'solid' : 'dashed',
-      opacity: focused() && !on ? 20 : 100, roundness: placed.framed ? null : { type: 2 }, endArrowhead: 'arrow', startArrowhead: edge.both ? 'arrow' : null,
+      opacity: focused() && !on || back ? 20 : 100, roundness: placed.framed ? null : { type: 2 }, endArrowhead: 'arrow', startArrowhead: edge.both ? 'arrow' : null,
     };
-    const name = edge.label && { type: 'text', x: edge.label.x + 4, y: edge.label.y, text: edge.label.text, fontSize: 13, fontFamily: FONT, strokeColor: on ? TRACE : edge.proposed ? PLAN : '#495057', opacity: focused() && !on ? 25 : 100 };
+    const name = edge.label && { type: 'text', x: edge.label.x + 4, y: edge.label.y, text: edge.label.text, fontSize: 13, fontFamily: FONT, strokeColor: on ? TRACE : edge.proposed ? PLAN : '#495057', opacity: focused() && !on || back ? 25 : 100 };
     (on ? front : out).push(arrow, ...(name ? [name] : []));
-    // On a crowded page a wire says what it carries only while it is followed.
-    if (on && placed.crowded && !edge.port) {
+    // On a crowded page a wire says what it carries only while it is followed, or when a plan adds it.
+    const added = data.proposal && !focused() && edge.plan?.length;
+    if ((on || added) && placed.crowded && !edge.port) {
       const [a, b] = [edge.points[Math.floor((edge.points.length - 1) / 2)], edge.points[Math.ceil((edge.points.length - 1) / 2)]];
-      front.push({ type: 'text', x: (a.x + b.x) / 2 + 6, y: (a.y + b.y) / 2 - 10, text: short(edge.names), fontSize: SMALL, fontFamily: FONT, strokeColor: TRACE });
+      front.push({ type: 'text', x: (a.x + b.x) / 2 + 6, y: (a.y + b.y) / 2 - 10, text: short(on ? edge.names : edge.plan), fontSize: SMALL, fontFamily: FONT, strokeColor: on ? TRACE : PLAN });
     }
   }
   // Fixed seeds keep the hand-drawn strokes still when only colours change.
@@ -461,6 +464,8 @@ function plan() {
   append(detail, 'p', `Status: ${proposal.status}`);
   if (proposal.why) append(detail, 'p', proposal.why);
   append(detail, 'button', 'Hide this proposal').onclick = () => show(null);
+  if (proposal.adds.length) append(detail, 'h3', 'What it adds between parts');
+  for (const { name, meaning, from, to } of proposal.adds) { const line = append(detail, 'p'); append(line, 'b', name); line.append(`: ${meaning} From ${from.join(', ')} to ${to.join(', ')}.`); }
   append(detail, 'h3', 'Built so far (measured from the code)');
   if (!proposal.items.length) append(detail, 'p', 'the design already holds all of it');
   for (const item of proposal.items) append(detail, 'p', itemLine(item));

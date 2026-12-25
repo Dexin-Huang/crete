@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { fixture } from './fixtures.mjs';
 import { api, isStale, map, page } from '../view/state.mjs';
 import { work, workByPiece } from '../view/work.mjs';
-import { measure, proposedPage } from '../view/proposals.mjs';
+import { addedData, measure, proposedPage } from '../view/proposals.mjs';
 import { scan } from '../scan.mjs';
 
 const server = fileURLToPath(new URL('../view/server.mjs', import.meta.url));
@@ -316,4 +316,11 @@ test('a check runs without the terminal\'s environment, and a later result store
   assert.equal(stored.unit.exitCode, 3);
   writeFileSync(store, JSON.stringify({ unit: { ...stored.unit, result: 'passed', exitCode: 0, at: Date.now() } }));
   assert.equal((await shown('passed')).status, 'passed');
+});
+
+test('a plan says what data it newly passes, in the table\'s words, with who gives and who takes it', t => {
+  const { table } = fixture(t);
+  const plan = { table: { artifacts: { light: { meaning: 'How bright it is.', contract: 'contracts/flow.md' }, unused: { meaning: 'Nobody takes it.', contract: 'contracts/flow.md' } }, pieces: { a: { produces: ['middle', 'light'] }, b: { consumes: ['middle', 'light'] } } } };
+  assert.deepEqual(addedData(table, plan), [{ name: 'light', meaning: 'How bright it is.', from: ['a'], to: ['b'] }]);
+  assert.deepEqual(addedData(table, { table: {} }), []);
 });

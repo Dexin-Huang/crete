@@ -43,11 +43,12 @@ test('packed package installs and checks an outside project without the Crete tr
   assert.match(packed.version, /^1\.\d+\.\d+$/);
   assert.ok(packed.files.some(file => file.path === 'readers/node.mjs'));
   assert.ok(packed.files.some(file => file.path === 'readers/rust.mjs'));
+  assert.ok(packed.files.some(file => file.path === 'readers/python.mjs'));
   assert.ok(packed.files.some(file => file.path === 'test/review.test.mjs'));
   assert.ok(!packed.files.some(file => file.path === 'test/repository.test.mjs'));
   const dependencies = ['typescript', 'minimatch', 'brace-expansion', 'balanced-match', '@isaacs/nonrecursive-glob-match'].map(name =>
     pack(dirname(createRequire(import.meta.url).resolve(`${name}/package.json`))));
-  for (const name of ['@lezer/rust', '@lezer/common', '@lezer/lr', '@lezer/highlight', 'smol-toml']) {
+  for (const name of ['@lezer/rust', '@lezer/python', '@lezer/common', '@lezer/lr', '@lezer/highlight', 'smol-toml']) {
     dependencies.push(pack(dirname(dirname(createRequire(import.meta.url).resolve(name)))));
   }
   npm(dir, ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', join(artifacts, packed.filename), ...dependencies.map(dependency => join(artifacts, dependency.filename))]);
@@ -57,14 +58,14 @@ test('packed package installs and checks an outside project without the Crete tr
   for (const args of [['check'], ['inventory'], ['selftest']]) {
     const result = spawnSync(installed, args, { cwd: dir, env, encoding: 'utf8', timeout: 60000 });
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    if (args[0] === 'check') assert.equal(result.stdout, 'Structure: 2 files checked\nDoes not fit: 2 unwatched; structure gaps lists them\n1 tracked files outside dependency coverage; use inventory for paths\n');
+    if (args[0] === 'check') assert.equal(result.stdout, 'Structure: 2 files checked\nDoes not fit: 4 stray, 2 unwatched; structure gaps lists them\n1 tracked files outside dependency coverage; use inventory for paths\n');
     if (args[0] === 'inventory') assert.deepEqual(JSON.parse(result.stdout).problems, []);
     if (args[0] === 'selftest') assert.match(result.stdout, /^Selftest: [1-9][0-9]* passed, 0 failed\n$/);
   }
   writeFileSync(join(dir, 'packages/a/index.mjs'), "import '../b/index.mjs';");
   const violation = spawnSync(installed, ['check'], { cwd: dir, env, encoding: 'utf8' });
   assert.equal(violation.status, 1);
-  assert.equal(violation.stdout, 'packages/a/index.mjs (runtime): import -> b [packages/b/index.mjs]\nDoes not fit: 2 unwatched; structure gaps lists them\n1 tracked files outside dependency coverage; use inventory for paths\n');
+  assert.equal(violation.stdout, 'packages/a/index.mjs (runtime): import -> b [packages/b/index.mjs]\nDoes not fit: 4 stray, 2 unwatched; structure gaps lists them\n1 tracked files outside dependency coverage; use inventory for paths\n');
   const invalid = spawnSync(installed, ['bad-command'], { cwd: dir, env, encoding: 'utf8' });
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /^usage: structure /);
